@@ -1,7 +1,14 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { openUrl } from '@tauri-apps/plugin-opener'
 import { Preview } from './Preview'
+
+// 模拟系统默认浏览器打开
+vi.mock('@tauri-apps/plugin-opener', () => ({
+  openUrl: vi.fn().mockResolvedValue(undefined),
+  revealItemInDir: vi.fn().mockResolvedValue(undefined),
+}))
 
 // 模拟 Mermaid 渲染：跳过真实库加载，返回带 viewBox 的 SVG 供查看器交互测试使用
 vi.mock('mermaid', () => ({
@@ -247,6 +254,94 @@ $$`
     const link = container.querySelector('a[href="https://example.com"]')
 
     expect(link).toBeInTheDocument()
+  })
+
+  describe('预览中的链接点击', () => {
+    /** 触发一次可取消的点击；返回 false 表示默认行为（WebView 页面导航）已被阻止 */
+    const click = (element: Element, type = 'click') =>
+      element.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }))
+
+    beforeEach(() => {
+      vi.mocked(openUrl).mockClear()
+    })
+
+    it('网页链接应交给系统默认浏览器打开，并阻止页面内导航', () => {
+      render(
+        <Preview
+          content={
+            '[标准](https://example.com/a)\n\n[少斜杠](https:/example.com/b)\n\n[协议相对](//example.com/c)'
+          }
+        />
+      )
+
+      const links = Array.from(screen.getByTestId('preview-container').querySelectorAll('a'))
+      expect(links).toHaveLength(3)
+      links.forEach((link) => expect(click(link)).toBe(false))
+
+      // 按解析后的地址打开：不规范写法也会被正确识别为网页链接
+      expect(openUrl).toHaveBeenNthCalledWith(1, 'https://example.com/a')
+      expect(openUrl).toHaveBeenNthCalledWith(2, 'https://example.com/b')
+      expect(openUrl).toHaveBeenNthCalledWith(
+        3,
+        new URL('//example.com/c', window.location.href).href
+      )
+    })
+
+    it('相对链接、file: 链接与自定义协议链接不得导航应用页面', () => {
+      // 相对链接若交给 WebView 默认行为，会让整个应用页面被导航并重新加载，
+      // 未保存的未命名文档随之丢失；file: 与自定义协议会唤起系统处理器
+      render(
+        <Preview
+          content={[
+            '[相对](./other.md)',
+            '[文件](file:///C:/Windows/win.ini)',
+            '[系统](ms-settings:windowsupdate)',
+            '[邮件](mailto:a@example.com)',
+          ].join('\n\n')}
+        />
+      )
+
+      const links = Array.from(screen.getByTestId('preview-container').querySelectorAll('a'))
+      expect(links).toHaveLength(4)
+      links.forEach((link) => expect(click(link)).toBe(false))
+
+      expect(openUrl).not.toHaveBeenCalled()
+    })
+
+    it('中键点击渲染内容里的链接同样不得触发页面导航', () => {
+      render(<Preview content="[链接](https://example.com/a)" />)
+      const link = screen.getByTestId('preview-container').querySelector('a')
+
+      expect(
+        link?.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }))
+      ).toBe(false)
+    })
+
+    it('页内锚点链接应保持默认的文档内跳转', () => {
+      render(<Preview content={'# 标题\n\n[目录](#标题)\n\n正文[^1]\n\n[^1]: 脚注'} />)
+
+      const links = Array.from(screen.getByTestId('preview-container').querySelectorAll('a'))
+      expect(links.length).toBeGreaterThan(0)
+      links.forEach((link) => expect(click(link)).toBe(true))
+
+      expect(openUrl).not.toHaveBeenCalled()
+    })
+
+    it('Mermaid 图表里的 SVG 链接（只带 xlink:href）也应交给系统默认浏览器', () => {
+      render(<Preview content={'```mermaid\nflowchart TD\n  A[节点]\n```\n'} />)
+
+      const container = screen.getByTestId('preview-container')
+      const svgNamespace = 'http://www.w3.org/2000/svg'
+      const anchor = document.createElementNS(svgNamespace, 'a')
+      anchor.setAttribute('xlink:href', 'https://example.com/from-diagram')
+      const text = document.createElementNS(svgNamespace, 'text')
+      text.textContent = '链接节点'
+      anchor.appendChild(text)
+      container.querySelector('.mermaid')?.appendChild(anchor)
+
+      expect(click(text)).toBe(false)
+      expect(openUrl).toHaveBeenCalledWith('https://example.com/from-diagram')
+    })
   })
 
   it('应该正确渲染混合格式的复杂文档', () => {

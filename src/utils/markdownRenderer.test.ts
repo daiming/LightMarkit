@@ -69,6 +69,43 @@ describe('markdownRenderer', () => {
     expect(path).toBe('D:\\notes\\assets\\diagram.png')
   })
 
+  it('指向其它主机的图片路径不得被当作本地图片读取', () => {
+    // 图片路径完全由文档内容决定；放行这些写法等于让"打开一个文档"触发本机向任意主机
+    // 发起 SMB 连接并自动做 NTLM 认证
+    const remoteSources = [
+      'file://attacker.example/share/a.png',
+      'file:////attacker.example/share/a.png',
+      '//attacker.example/share/a.png',
+      '%5C%5Cattacker.example%5Cshare%5Ca.png',
+      '\\\\attacker.example\\share\\a.png',
+      '\\\\?\\C:\\a.png',
+    ]
+
+    remoteSources.forEach((source) => {
+      expect(resolveLocalImagePath(source, 'D:\\notes\\draft.md')).toBeNull()
+    })
+
+    // 本机路径不受影响
+    expect(resolveLocalImagePath('file:///C:/Users/me/a.png')).toBe('C:\\Users\\me\\a.png')
+    expect(resolveLocalImagePath('file://localhost/C:/Users/me/a.png')).toBe('C:\\Users\\me\\a.png')
+    expect(resolveLocalImagePath('C:\\Users\\me\\a.png')).toBe('C:\\Users\\me\\a.png')
+    expect(resolveLocalImagePath('./assets/a.png', 'D:\\notes\\draft.md')).toBe(
+      'D:\\notes\\assets\\a.png'
+    )
+  })
+
+  it('渲染含远程主机图片路径的文档时不得产生本地图片读取标记', () => {
+    const html = renderMarkdownToHtml(
+      '![x](file://attacker.example/share/a.png)\n\n![y](//attacker.example/share/b.png)'
+    )
+    const wrapper = document.createElement('div')
+    wrapper.innerHTML = html
+
+    wrapper.querySelectorAll('img').forEach((image) => {
+      expect(image).not.toHaveAttribute('data-local-src')
+    })
+  })
+
   it('应该保留远程图片地址', () => {
     const html = renderMarkdownToHtml('![remote](https://example.com/image.png)')
     const wrapper = document.createElement('div')
@@ -113,6 +150,42 @@ describe('markdownRenderer', () => {
     expect(wrapper.querySelector('img')).toBeNull()
     expect(html).toContain('&lt;script&gt;')
     expect(html).toContain('&lt;img')
+  })
+
+  it('任务列表项中的原始 HTML 必须被转义，不得绕过 html:false', () => {
+    // markdown-it-task-lists 的 label / labelAfter 模式会把任务项源码原样拼成 html_inline，
+    // 这里固化"任务项与其它块级元素一样转义"的行为，防止该选项被改回去。
+    const content = [
+      '- [ ] <img src=x onerror=alert(1)>',
+      '- [x] <script>window.__pwned = 1</script>',
+      '1. [ ] <img data-local-src="C:/Windows/win.ini" src="x.png">',
+      '- [ ] <meta http-equiv="refresh" content="0; url=https://example.invalid/">',
+    ].join('\n')
+    const html = renderMarkdownToHtml(content)
+    const wrapper = document.createElement('div')
+    wrapper.innerHTML = html
+
+    // 只允许存在插件自己生成的只读复选框，不能出现任何来自文档内容的标签
+    const inputs = wrapper.querySelectorAll<HTMLInputElement>('input')
+    expect(inputs).toHaveLength(4)
+    inputs.forEach((checkbox) => expect(checkbox).toBeDisabled())
+    expect(wrapper.querySelector('img, script, meta, label')).toBeNull()
+    // 导出 HTML 使用同一段渲染结果并经 innerHTML 往返序列化，因此对序列化结果同样断言
+    expect(wrapper.innerHTML).not.toMatch(/<(img|script|meta|label)[\s>/]/i)
+    // 原文以转义文本的形式保留
+    expect(wrapper.textContent).toContain('<img src=x onerror=alert(1)>')
+  })
+
+  it('任务列表项中的行内格式只渲染一次，不重复显示原始标记', () => {
+    const html = renderMarkdownToHtml('- [ ] 先看 **重点** 再做 `代码`')
+    const wrapper = document.createElement('div')
+    wrapper.innerHTML = html
+    const item = wrapper.querySelector('.task-list-item')
+
+    expect(item).not.toBeNull()
+    expect(item?.querySelector('strong')).toHaveTextContent('重点')
+    expect(item?.querySelector('code')).toHaveTextContent('代码')
+    expect(item?.textContent).toMatch(/^\s*先看 重点 再做 代码\s*$/)
   })
 
   it('应该把 Markdown 本地图片替换为 data URL', async () => {

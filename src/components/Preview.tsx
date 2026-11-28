@@ -38,6 +38,73 @@ export function Preview({ content, currentFile = null, className = '' }: Preview
     [content, currentFile]
   )
 
+  /**
+   * 渲染内容里的链接点击处理。
+   *
+   * 只放行两类：页内锚点（脚注、目录）交给浏览器在文档内跳转；网页链接按"解析后的协议"
+   * 判断（https:/host、//host 这类不规范写法也算），交给系统默认浏览器打开。其余一律阻止：
+   * 相对链接、file: 与自定义协议若交给 WebView 默认行为，会让整个应用页面被导航——
+   * 相对链接会命中前端资源的回退入口导致应用整页重载，未保存的未命名文档随之丢失。
+   *
+   * 监听挂在 document 的捕获阶段：图表查看器通过 Portal 渲染在 document.body 上，
+   * Mermaid 的节点链接是只带 xlink:href 的 SVG <a>，只挂在预览根节点上会漏掉它们。
+   */
+  useEffect(() => {
+    const findRenderedContentLink = (target: EventTarget | null) => {
+      if (!(target instanceof Element)) return null
+
+      const link = target.closest('a')
+      return link?.closest('.preview-container, .diagram-viewer') ? link : null
+    }
+
+    const handleLinkClick = (event: MouseEvent) => {
+      // 同时挂载多个预览实例时只由第一个监听器处理
+      if (event.defaultPrevented) return
+
+      const link = findRenderedContentLink(event.target)
+      if (!link) return
+
+      const href = link.getAttribute('href') ?? link.getAttribute('xlink:href') ?? ''
+      if (href.startsWith('#')) return
+
+      event.preventDefault()
+      event.stopPropagation()
+
+      try {
+        const url = new URL(href, window.location.href)
+        // 必须指向其它主机：相对链接按当前页面地址解析后协议同样是 http，
+        // 但它指向的是应用自己的页面，交给浏览器打开是毫无意义的
+        const isWebLink =
+          (url.protocol === 'http:' || url.protocol === 'https:') &&
+          url.host !== window.location.host
+
+        if (isWebLink) {
+          void openUrl(url.href).catch((error) => {
+            console.error('Failed to open link:', error)
+          })
+        }
+      } catch {
+        // 无法解析的地址：默认行为已被阻止，无需再做任何事
+      }
+    }
+
+    // 中键等辅助点击同样不得交给 WebView 默认行为
+    const handleLinkAuxClick = (event: MouseEvent) => {
+      if (findRenderedContentLink(event.target)) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+    }
+
+    document.addEventListener('click', handleLinkClick, true)
+    document.addEventListener('auxclick', handleLinkAuxClick, true)
+
+    return () => {
+      document.removeEventListener('click', handleLinkClick, true)
+      document.removeEventListener('auxclick', handleLinkAuxClick, true)
+    }
+  }, [])
+
   useEffect(() => {
     const root = previewContentRef.current
 
@@ -46,20 +113,6 @@ export function Preview({ content, currentFile = null, className = '' }: Preview
     }
 
     root.innerHTML = renderedHtml
-
-    const handleExternalLinkClick = (event: MouseEvent) => {
-      const target = event.target
-      if (!(target instanceof Element)) return
-
-      const link = target.closest<HTMLAnchorElement>('a[data-external-link="true"]')
-      if (!link || !root.contains(link)) return
-
-      event.preventDefault()
-      event.stopPropagation()
-      void openUrl(link.href)
-    }
-
-    root.addEventListener('click', handleExternalLinkClick)
 
     // 双击 Mermaid 图表打开全窗口查看器（SVG 矢量缩放，无损放大）
     const handleDiagramDoubleClick = (event: MouseEvent) => {
@@ -188,7 +241,6 @@ export function Preview({ content, currentFile = null, className = '' }: Preview
 
     return () => {
       feedbackTimers.forEach((timer) => window.clearTimeout(timer))
-      root.removeEventListener('click', handleExternalLinkClick)
       root.removeEventListener('dblclick', handleDiagramDoubleClick)
     }
   }, [renderedHtml, currentFile])

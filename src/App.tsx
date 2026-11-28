@@ -12,10 +12,15 @@ import { Preview } from './components/Preview'
 import { FileList, type FolderGroup } from './components/FileList'
 import { Outline } from './components/Outline'
 import {
+  describeFileError,
+  fileNeedsReload,
   fileRead,
   fileWrite,
   getCurrentFile,
+  isFileNotFound,
+  isWriteConflict,
   markFrontendReady,
+  releaseFile,
   setCurrentFile,
   watchCurrentFile,
 } from './utils/fileApi'
@@ -38,9 +43,18 @@ const APP_STATE_STORAGE_KEY = 'lightmarkit.app-state.v1'
 const APP_VERSION = packageInfo.version
 const REPOSITORY_URL = 'https://github.com/daiming/LightMarkit'
 const UPDATE_CHECK_TIMEOUT_MS = 30_000
+/**
+ * 外部修改事件的防抖时间。其它程序保存一次文件通常会产生 2~4 个事件，且"截断"与"写入"
+ * 之间有肉眼可见的中间态；等事件安静下来再读盘，既省掉重复读取，也避免读到半截内容。
+ */
+const EXTERNAL_CHANGE_DEBOUNCE_MS = 200
+/** 读完磁盘后确认文件没有继续被写入的观察窗口 */
+const EXTERNAL_CHANGE_SETTLE_MS = 150
+/** 保存失败后自动重试一次的延迟 */
+const SAVE_RETRY_DELAY_MS = 2000
 
 type ViewMode = 'edit' | 'preview'
-type SaveStatus = 'idle' | 'saving' | 'saved'
+type SaveStatus = 'idle' | 'saving' | 'saved' | 'error'
 type OperationFormat = 'HTML' | 'PDF'
 type ExportPhase = 'preparing' | 'rendering' | 'writing'
 type OperationStatus =
@@ -70,11 +84,44 @@ interface EditorTab {
   previewScrollTop: number
   /** 是否已挂载过编辑器（懒挂载：首次进入编辑模式才创建 CodeMirror 实例） */
   editorMounted: boolean
+  /**
+   * 磁盘上的文件已被其它程序改写，而本标签页还有未保存的修改。
+   * 置位期间暂停该标签页的自动保存，由用户决定重新加载、覆盖还是另存为。
+   */
+  externalChangePending: boolean
+  /** 文件在磁盘上已不存在（被其它程序删除或移走）。置位期间暂停自动保存，避免静默重建文件。 */
+  fileMissing: boolean
+  /**
+   * 因外部修改而整体替换内容的次数，作为编辑器的 React key。
+   * 外部刷新不属于用户的编辑历史：每次刷新都重新挂载编辑器以清空撤销栈，
+   * 否则刷新后按 Ctrl+Z 会把刷新前删除过的文字重新插回来并被自动保存。
+   */
+  externalReloadCount: number
 }
 
 const FALLBACK_DOCUMENT_NAME = 'LightMarkit Document'
 const MARKDOWN_EXTENSION_PATTERN = /\.(md|markdown)$/i
 const INVALID_FILE_NAME_CHARACTERS = /[<>:"/\\|?*]/g
+
+/** 标签页在界面上显示的名称：文件名，未命名文档显示固定文案 */
+function getTabLabel(tab: EditorTab): string {
+  return tab.filePath?.split(/[\\/]/).pop() || '未命名文档'
+}
+
+/** 标签页是否有尚未落盘的内容（未命名文档只看是否输入过非空白字符） */
+function hasUnsavedContent(tab: EditorTab): boolean {
+  return tab.filePath
+    ? tab.content !== tab.lastSyncedContent
+    : tab.content.trim().length > 0
+}
+
+/**
+ * 标签页是否处于"暂停保存"的状态：磁盘被外部改写而本地也有修改，或文件已被删除。
+ * 此时写盘会覆盖其它程序的修改、或把被删掉的文件重建出来，必须等用户决定。
+ */
+function isSavePaused(tab: EditorTab): boolean {
+  return tab.externalChangePending || tab.fileMissing
+}
 const MIN_SIDEBAR_WIDTH = 180
 const MAX_SIDEBAR_WIDTH = 520
 const MIN_OUTLINE_WIDTH = 220
@@ -96,6 +143,9 @@ function createEditorTab(overrides: Partial<EditorTab> = {}): EditorTab {
     editorScrollTop: 0,
     previewScrollTop: 0,
     editorMounted: false,
+    externalChangePending: false,
+    fileMissing: false,
+    externalReloadCount: 0,
     ...overrides,
   }
 }
@@ -194,6 +244,11 @@ function getExportFileName(
 }
 
 function getErrorMessage(error: unknown): string {
+  // Rust 端的两种文件错误码是程序内部约定，翻译成用户能看懂的说明
+  if (isWriteConflict(error) || isFileNotFound(error)) {
+    return describeFileError(error)
+  }
+
   if (error instanceof Error) {
     return error.message
   }
@@ -737,6 +792,17 @@ function App() {
   const pendingViewScrollLineRef = useRef<number | null>(null)
   const fileLoadRequestRef = useRef(0)
   const systemOpenRequestRef = useRef(0)
+  /** 最新视图模式的只读镜像，供不应随视图切换而重建的回调读取 */
+  const viewModeRef = useRef(viewMode)
+  /** 每个文件正在进行的保存；同一文件的保存按路径排队串行执行 */
+  const saveInFlightRef = useRef<Map<string, Promise<void>>>(new Map())
+  /** 保存失败后的自动重试定时器与已重试次数（每轮编辑最多自动重试一次） */
+  const saveRetryTimerRef = useRef<number | null>(null)
+  const saveRetryCountRef = useRef(0)
+  /** 每个标签页最近一次磁盘同步请求的序号，用于丢弃被更新请求超越的过期读取结果 */
+  const syncRequestRef = useRef<Map<string, number>>(new Map())
+  /** 最近一次保存失败的说明；保存成功或用户处理后清空 */
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   const exportingPhase = exportStatus.state === 'exporting' ? exportStatus.phase : null
 
@@ -774,6 +840,10 @@ function App() {
     activeTabIdRef.current = activeTabId
   }, [activeTabId])
 
+  useEffect(() => {
+    viewModeRef.current = viewMode
+  })
+
   const updateTabById = useCallback((tabId: string, updater: (tab: EditorTab) => EditorTab) => {
     setTabs((currentTabs) =>
       currentTabs.map((tab) => (tab.id === tabId ? updater(tab) : tab))
@@ -796,6 +866,300 @@ function App() {
     [updateActiveTab]
   )
 
+  /**
+   * 同一文件的保存在前端串行执行。
+   *
+   * 自动保存定时器、Ctrl+S、失焦保存、关闭窗口都会触发保存，彼此并不等待；两次保存
+   * 同时写同一个文件时，较旧的内容可能后落盘。这里按文件路径把写入排成一条队列，
+   * 后到的保存等前一次结束（无论成败）再开始。
+   */
+  const enqueueSave = useCallback((filePath: string, task: () => Promise<void>): Promise<void> => {
+    const previous = saveInFlightRef.current.get(filePath) ?? Promise.resolve()
+    const current = previous
+      .catch(() => undefined)
+      .then(task)
+    saveInFlightRef.current.set(filePath, current)
+
+    const forget = () => {
+      if (saveInFlightRef.current.get(filePath) === current) {
+        saveInFlightRef.current.delete(filePath)
+      }
+    }
+    void current.then(forget, forget)
+
+    return current
+  }, [])
+
+  /**
+   * 执行一次写盘，成功后回写同步标记。成功返回 null，失败返回错误（不做任何提示或重试）。
+   *
+   * `base` 是该标签页上一次与磁盘同步的内容，Rust 端写盘前会确认磁盘内容仍等于它，
+   * 不等则拒绝写入。传 null 表示跳过校验：用户明确选择覆盖，或在原位置重建已被删除的文件。
+   */
+  const attemptPersist = useCallback(
+    async (tabId: string, base?: string | null): Promise<unknown> => {
+      const tab = tabsRef.current.find((item) => item.id === tabId)
+      if (!tab?.filePath) return new Error('The document has no file to save to')
+
+      const filePath = tab.filePath
+      const tabContent = tab.content
+      const expectedBase = base === null ? undefined : base ?? tab.lastSyncedContent
+
+      try {
+        await enqueueSave(filePath, () => fileWrite(filePath, tabContent, expectedBase))
+      } catch (error) {
+        return error ?? new Error('Failed to save file')
+      }
+
+      // 写盘期间用户可能继续输入：只有内容没再变化时才把标签页标为"已保存"
+      updateTabById(tabId, (current) =>
+        current.filePath === filePath && current.content === tabContent
+          ? {
+              ...current,
+              lastSyncedContent: tabContent,
+              externalChangePending: false,
+              fileMissing: false,
+            }
+          : current
+      )
+      if (currentFileRef.current === filePath && contentRef.current === tabContent) {
+        lastSyncedContentRef.current = tabContent
+      }
+
+      return null
+    },
+    [enqueueSave, updateTabById]
+  )
+
+  /**
+   * 保存失败后的统一处理。
+   *
+   * "磁盘已被其它程序改写"与"文件已不存在"不是写入错误，而是需要用户决定的状态：
+   * 在标签页上打标记并暂停自动保存。其它错误（只读、被占用、磁盘满……）显示可重试的
+   * 错误提示并自动重试一次——此前所有保存失败都只写控制台，用户会以为已经自动保存。
+   */
+  const handleSaveFailure = useCallback(
+    (tabId: string, error: unknown) => {
+      if (isWriteConflict(error) || isFileNotFound(error)) {
+        updateTabById(tabId, (tab) => ({
+          ...tab,
+          externalChangePending: tab.externalChangePending || isWriteConflict(error),
+          fileMissing: tab.fileMissing || isFileNotFound(error),
+        }))
+        setSaveStatus('idle')
+        return
+      }
+
+      console.error('Failed to save file:', error)
+      const tab = tabsRef.current.find((item) => item.id === tabId)
+      setSaveStatus('error')
+      setSaveError(`无法保存「${tab ? getTabLabel(tab) : '文档'}」：${describeFileError(error)}`)
+
+      // 持续性的写入失败（只读、被占用等）重试多少次都一样：每轮编辑只自动重试一次，
+      // 之后由用户点击"重试"或继续编辑时再试，避免无休止地反复写盘
+      if (saveRetryCountRef.current < 1) {
+        saveRetryCountRef.current += 1
+        if (saveRetryTimerRef.current) {
+          window.clearTimeout(saveRetryTimerRef.current)
+        }
+        saveRetryTimerRef.current = window.setTimeout(() => {
+          saveRetryTimerRef.current = null
+          // 只重试当初失败的那个标签页，而且仅当它仍有未保存内容、且不需要用户先处理时
+          const target = tabsRef.current.find((item) => item.id === tabId)
+          if (target && hasUnsavedContent(target) && !isSavePaused(target)) {
+            void attemptPersist(tabId).then((failure) => {
+              if (failure === null) {
+                setSaveStatus('saved')
+                setSaveError(null)
+              }
+            })
+          }
+        }, SAVE_RETRY_DELAY_MS)
+      }
+    },
+    [attemptPersist, updateTabById]
+  )
+
+  /**
+   * 把某个标签页当前的内容写盘；失败时按 handleSaveFailure 的规则提示（或安排重试）。
+   * 返回是否保存成功。参数含义见 attemptPersist。
+   */
+  const persistTab = useCallback(
+    async (tabId: string, base?: string | null): Promise<boolean> => {
+      const failure = await attemptPersist(tabId, base)
+      if (failure === null) return true
+
+      handleSaveFailure(tabId, failure)
+      return false
+    },
+    [attemptPersist, handleSaveFailure]
+  )
+
+  /**
+   * 用磁盘上的最新内容替换标签页内容，它同时成为新的"已同步"基线。
+   * 只在标签页没有未保存修改、或用户选择了"重新加载"时调用。
+   */
+  const applyExternalContent = useCallback(
+    (tabId: string, latestContent: string) => {
+      // 编辑器会因 externalReloadCount 变化而重新挂载：先记下滚动位置，挂载后还原
+      const view = editorViewsRef.current.get(tabId)
+      const scrollTop = view?.scrollDOM.scrollTop
+
+      if (tabId === activeTabIdRef.current) {
+        lastSyncedContentRef.current = latestContent
+        setActiveContent(latestContent)
+      }
+      updateTabById(tabId, (tab) => ({
+        ...tab,
+        content: latestContent,
+        lastSyncedContent: latestContent,
+        externalChangePending: false,
+        fileMissing: false,
+        externalReloadCount: tab.externalReloadCount + 1,
+        editorScrollTop: scrollTop ?? tab.editorScrollTop,
+      }))
+
+      if (view && scrollTop !== undefined) {
+        window.requestAnimationFrame(() => {
+          const nextView = editorViewsRef.current.get(tabId)
+          if (nextView) nextView.scrollDOM.scrollTop = scrollTop
+        })
+      }
+    },
+    [setActiveContent, updateTabById]
+  )
+
+  /**
+   * 读取标签页对应文件的磁盘内容并同步到标签页：
+   * - 内容没变 → 什么都不做；
+   * - 标签页没有未保存修改 → 直接换成最新内容；
+   * - 标签页有未保存修改 → 不能覆盖本地输入，标记"外部修改待处理"并交由用户决定。
+   *
+   * `waitForStable` 为真时，读完会观察一小段时间确认文件没有继续被写入；期间磁盘又变了
+   * 就丢弃这次读到的内容并重读，保证应用的永远是完整的一版（用于事件驱动的刷新：
+   * 其它程序的保存过程中存在截断、半写等中间态）。
+   */
+  const syncTabWithDisk = useCallback(
+    async (tabId: string, waitForStable = false): Promise<void> => {
+      const tab = tabsRef.current.find((item) => item.id === tabId)
+      if (!tab?.filePath) return
+      const filePath = tab.filePath
+      const requestId = (syncRequestRef.current.get(tabId) ?? 0) + 1
+      syncRequestRef.current.set(tabId, requestId)
+
+      // 读取（以及随后的观察等待）期间，标签页可能已被关闭、换了文件，或有更新的读取请求
+      const isCurrentRequest = () => {
+        const currentTab = tabsRef.current.find((item) => item.id === tabId)
+        return (
+          syncRequestRef.current.get(tabId) === requestId && currentTab?.filePath === filePath
+        )
+      }
+
+      // 最多重读 8 次：对方持续写入（例如一直在输出的日志类文件）时不能无限等下去
+      const maxReads = waitForStable ? 8 : 1
+      let latestContent = ''
+
+      for (let readCount = 0; readCount < maxReads; readCount += 1) {
+        try {
+          latestContent = await fileRead(filePath)
+        } catch (error) {
+          if (isFileNotFound(error)) {
+            // 文件被删除或移走：标记出来并暂停自动保存，而不是在下一次输入时静默重建它
+            updateTabById(tabId, (current) =>
+              current.fileMissing ? current : { ...current, fileMissing: true }
+            )
+            return
+          }
+          console.error('Failed to refresh file content:', error)
+          return
+        }
+        if (!isCurrentRequest()) return
+
+        if (!waitForStable || readCount === maxReads - 1) break
+
+        await new Promise((resolve) => window.setTimeout(resolve, EXTERNAL_CHANGE_SETTLE_MS))
+        if (!isCurrentRequest()) return
+        try {
+          if (await fileNeedsReload(filePath)) {
+            // 读取之后磁盘又变了：刚才读到的可能只是写入过程中的中间态，丢弃并重读
+            continue
+          }
+        } catch (error) {
+          console.error('Failed to confirm the file has finished changing:', error)
+        }
+        if (!isCurrentRequest()) return
+        break
+      }
+
+      const currentTab = tabsRef.current.find((item) => item.id === tabId)
+      if (!currentTab || currentTab.filePath !== filePath) return
+
+      if (latestContent === currentTab.lastSyncedContent) {
+        // 内容与已知的一致（例如只是改了时间戳，或被删除的文件又回来了）
+        if (currentTab.fileMissing || currentTab.externalChangePending) {
+          updateTabById(tabId, (tab) => ({
+            ...tab,
+            fileMissing: false,
+            externalChangePending: false,
+          }))
+        }
+        return
+      }
+
+      if (currentTab.content !== currentTab.lastSyncedContent) {
+        updateTabById(tabId, (tab) =>
+          tab.externalChangePending ? tab : { ...tab, externalChangePending: true }
+        )
+        return
+      }
+
+      applyExternalContent(tabId, latestContent)
+    },
+    [applyExternalContent, updateTabById]
+  )
+
+  /**
+   * 切换到某个标签页、或窗口重新获得焦点时调用：先用一次 stat 判断磁盘是否变过，
+   * 没变就直接返回（不读文件内容，切换大文档依然轻快），变了才真正读取并同步。
+   *
+   * 这是事件监听之外的兜底：后台标签页的文件在切走期间被修改、监听器失效或事件丢失，
+   * 都会在这里被发现。`rebuildWatcher` 用于窗口重新获得焦点的场景——磁盘变了而事件
+   * 没有到，说明监听器可能已经失效（例如所在目录被删除后重建），顺手重建一次。
+   */
+  const refreshTabIfStale = useCallback(
+    async (tabId: string, rebuildWatcher = false) => {
+      const tab = tabsRef.current.find((item) => item.id === tabId)
+      if (!tab?.filePath) return
+      const filePath = tab.filePath
+
+      try {
+        if (!(await fileNeedsReload(filePath))) return
+      } catch (error) {
+        console.error('Failed to check the file for external changes:', error)
+        return
+      }
+
+      const currentTab = tabsRef.current.find((item) => item.id === tabId)
+      if (!currentTab || currentTab.filePath !== filePath) return
+
+      if (rebuildWatcher && tabId === activeTabIdRef.current) {
+        void watchCurrentFile(filePath, true).catch((error) => {
+          console.error('Failed to restart the file watcher:', error)
+        })
+      }
+
+      await syncTabWithDisk(tabId)
+    },
+    [syncTabWithDisk]
+  )
+
+  /**
+   * 记住激活标签页离开时的视图模式与滚动位置。
+   *
+   * 视图模式从 ref 读取而不是放进依赖：本函数位于 switchToTab → loadFile 的依赖链上，
+   * 一旦随 viewMode 重建，依赖 loadFile 的"启动恢复"等 effect 就会在每次切换视图时
+   * 重跑，把激活标签页强行切回上次打开的文件。
+   */
   const captureActiveTabPosition = useCallback(() => {
     const tabId = activeTabIdRef.current
     const activeView = editorViewsRef.current.get(activeTabIdRef.current)
@@ -805,9 +1169,9 @@ function App() {
       ...tab,
       editorScrollTop: activeView?.scrollDOM.scrollTop ?? tab.editorScrollTop,
       previewScrollTop: previewScroller?.scrollTop ?? tab.previewScrollTop,
-      viewMode,
+      viewMode: viewModeRef.current,
     }))
-  }, [updateTabById, viewMode])
+  }, [updateTabById])
 
   const switchToTab = useCallback(
     (tabId: string) => {
@@ -836,8 +1200,14 @@ function App() {
       const nextView = editorViewsRef.current.get(tabId)
       editorViewRef.current = nextView ?? null
       setCanUndo(nextView ? undoDepth(nextView.state) > 0 : false)
+
+      // 切到一个已打开的文档时核对磁盘：它在后台期间可能被其它程序修改过，
+      // 而那段时间里没有任何监听或记录。先比对磁盘戳，没变就不会产生任何文件读取。
+      if (nextTab.filePath) {
+        void refreshTabIfStale(tabId)
+      }
     },
-    [captureActiveTabPosition]
+    [captureActiveTabPosition, refreshTabIfStale]
   )
 
   const switchTabByOffset = useCallback(
@@ -1029,18 +1399,19 @@ function App() {
     // 已打开的文件：直接切换 Tab 即可，跳过整文件磁盘读取
     // （旧实现先 fileRead 再查 Tab，读取结果对已有 Tab 完全被丢弃，
     // 大文件切换时的卡顿部分来源于这次无用 IO）。
-    // 外部修改由 file-changed 监听负责推送刷新，无需在此重读。
+    // 外部修改不会因此被漏掉：切换时 switchToTab 会比对磁盘戳，变了才重读。
     const existingTab = tabsRef.current.find((tab) => tab.filePath === filePath)
 
     if (existingTab) {
       if (existingTab.id !== activeTabIdRef.current) {
         // switchToTab 同步完成 UI 切换（内部处理滚动位置捕获与在途请求作废）
         switchToTab(existingTab.id)
-        // Rust 端当前文件状态随后台同步（驱动 watcher 重新瞄准），不阻塞切换
+        // Rust 端当前文件状态随后台同步，不阻塞切换
         await setCurrentFile(filePath)
       } else {
-        // 点击当前文件：仅同步 Rust 端状态
+        // 点击当前文件：同步 Rust 端状态，并核对磁盘（文件可能在外部被修改过）
         await setCurrentFile(filePath)
+        void refreshTabIfStale(existingTab.id)
       }
       setFileError(null)
       return
@@ -1087,7 +1458,7 @@ function App() {
     setCurrentFilePath(filePath)
     setViewMode('preview')
     setFileError(null)
-  }, [captureActiveTabPosition, switchToTab])
+  }, [captureActiveTabPosition, refreshTabIfStale, switchToTab])
 
   // 打开文件
   const handleOpenFile = useCallback(async () => {
@@ -1189,14 +1560,142 @@ function App() {
     setViewMode('edit')
   }, [captureActiveTabPosition])
 
+  /** 当没有其它标签页还在使用某个文件时，释放它在 Rust 端占用的格式快照。 */
+  const releaseSnapshotIfUnused = useCallback((filePath: string, exceptTabId?: string) => {
+    const stillUsed = tabsRef.current.some(
+      (tab) => tab.filePath === filePath && tab.id !== exceptTabId
+    )
+    if (stillUsed) return
+    void releaseFile(filePath).catch((error) => {
+      console.error('Failed to release the file snapshot:', error)
+    })
+  }, [])
+
+  /**
+   * 把指定标签页的内容另存为新文件，成功时返回新路径，取消或失败返回 null。
+   *
+   * 写入的是标签页当前内容，且不做版本校验（是否覆盖已有文件由保存对话框确认）。
+   * 若目标路径已被另一个标签页打开：对方有未保存修改（或正是激活标签页）时拒绝并提示，
+   * 否则两个标签页会指向同一个文件并互相覆盖；对方没有未保存内容时直接关闭它，
+   * 由本标签页接管该文件。
+   */
+  const saveTabAs = useCallback(
+    async (tabId: string): Promise<string | null> => {
+      const tab = tabsRef.current.find((item) => item.id === tabId)
+      if (!tab) return null
+      const previousPath = tab.filePath
+      const tabContent = tab.content
+
+      let selected: string | null
+      try {
+        selected = await save({
+          defaultPath: getExportFileName(tabContent, previousPath, 'md'),
+          filters: [
+            {
+              name: 'Markdown',
+              extensions: ['md', 'markdown'],
+            },
+          ],
+        })
+      } catch (error) {
+        console.error('Failed to save file:', error)
+        setFileError(`无法保存文件：${getErrorMessage(error)}`)
+        return null
+      }
+
+      if (!selected) return null
+
+      try {
+        const conflictingTab = tabsRef.current.find(
+          (item) => item.id !== tabId && item.filePath === selected
+        )
+        if (conflictingTab) {
+          if (
+            conflictingTab.id === activeTabIdRef.current ||
+            hasUnsavedContent(conflictingTab)
+          ) {
+            setFileError(
+              `「${getTabLabel(conflictingTab)}」已在另一个标签页中打开且有未保存的修改，请先处理该标签页`
+            )
+            return null
+          }
+
+          editorViewsRef.current.delete(conflictingTab.id)
+          setTabs((currentTabs) =>
+            currentTabs.filter((item) => item.id !== conflictingTab.id)
+          )
+        }
+
+        await enqueueSave(selected, () => fileWrite(selected, tabContent))
+      } catch (error) {
+        console.error('Failed to save file:', error)
+        setFileError(`无法保存文件：${getErrorMessage(error)}`)
+        return null
+      }
+
+      // 同步标记记为"刚保存的内容"：保存对话框打开期间如果继续输入了，标签页仍然是有修改的状态
+      updateTabById(tabId, (current) => ({
+        ...current,
+        filePath: selected,
+        lastSyncedContent: tabContent,
+        externalChangePending: false,
+        fileMissing: false,
+      }))
+
+      if (tabId === activeTabIdRef.current) {
+        lastSyncedContentRef.current = tabContent
+        currentFileRef.current = selected
+        setCurrentFilePath(selected)
+      }
+      await setCurrentFile(selected)
+
+      if (previousPath && previousPath !== selected) {
+        releaseSnapshotIfUnused(previousPath, tabId)
+      }
+      console.log('File saved as:', selected)
+      return selected
+    },
+    [enqueueSave, releaseSnapshotIfUnused, updateTabById]
+  )
+
+  /**
+   * 关闭标签页。有未落盘内容时先保存，而不是静默丢弃：
+   * - 文件标签页保存失败（只读、冲突、文件已被删除）时切换过去并提示，标签页保持打开；
+   * - 未命名文档没有自动保存，弹出"另存为"由用户决定，取消则不关闭。
+   */
   const handleCloseTab = useCallback(
-    (event: React.SyntheticEvent, tabId: string) => {
+    async (event: React.SyntheticEvent, tabId: string) => {
       event.stopPropagation()
       // 关闭 Tab 后会激活相邻 Tab，同样是一次用户导航：作废在途加载避免抢占
       fileLoadRequestRef.current += 1
+
+      const closingTab = tabsRef.current.find((tab) => tab.id === tabId)
+      if (!closingTab) return
+
+      let closingPath = closingTab.filePath
+
+      if (hasUnsavedContent(closingTab)) {
+        if (closingTab.filePath) {
+          const saved = await persistTab(tabId)
+          if (!saved) {
+            if (tabId !== activeTabIdRef.current) switchToTab(tabId)
+            return
+          }
+        } else {
+          if (tabId !== activeTabIdRef.current) switchToTab(tabId)
+          const savedPath = await saveTabAs(tabId)
+          if (!savedPath) return
+          closingPath = savedPath
+        }
+      }
+
       const currentTabs = tabsRef.current
       const closingIndex = currentTabs.findIndex((tab) => tab.id === tabId)
       if (closingIndex < 0) return
+
+      if (closingPath) {
+        releaseSnapshotIfUnused(closingPath, tabId)
+      }
 
       editorViewsRef.current.delete(tabId)
 
@@ -1229,7 +1728,7 @@ function App() {
       lastSyncedContentRef.current = nextTab.lastSyncedContent
       setViewMode(nextTab.viewMode)
     },
-    []
+    [persistTab, releaseSnapshotIfUnused, saveTabAs, switchToTab]
   )
 
   const handleFolderClose = useCallback((folderPath: string) => {
@@ -1416,40 +1915,17 @@ function App() {
     return true
   }, [])
 
-  // 另存为
+  // 另存为（激活标签页）
   const handleSaveAsFile = useCallback(async (): Promise<boolean> => {
-    try {
-      const selected = await save({
-        defaultPath: getExportFileName(content, currentFile, 'md'),
-        filters: [
-          {
-            name: 'Markdown',
-            extensions: ['md', 'markdown'],
-          },
-        ],
-      })
+    const savedPath = await saveTabAs(activeTabIdRef.current)
+    return savedPath !== null
+  }, [saveTabAs])
 
-      if (selected) {
-        await fileWrite(selected, content)
-        lastSyncedContentRef.current = content
-        setCurrentFilePath(selected)
-        await setCurrentFile(selected)
-        updateActiveTab((tab) => ({
-          ...tab,
-          filePath: selected,
-          content,
-          lastSyncedContent: content,
-        }))
-        console.log('File saved as:', selected)
-        return true
-      }
-
-      return false
-    } catch (error) {
-      console.error('Failed to save file:', error)
-      return false
-    }
-  }, [content, currentFile, updateActiveTab])
+  /** 激活标签页是否处于"暂停自动保存"的状态（见 isSavePaused）。 */
+  const isAutoSavePaused = useCallback(() => {
+    const activeTab = tabsRef.current.find((tab) => tab.id === activeTabIdRef.current)
+    return activeTab ? isSavePaused(activeTab) : false
+  }, [])
 
   // 保存文件
   const handleSaveFile = useCallback(async (): Promise<boolean> => {
@@ -1469,45 +1945,41 @@ function App() {
       return true
     }
 
-    // 保存前固化本次要写入的文件与内容，写盘期间发生的一切切换都以固化的值为准
-    const savedFile = currentFile
-    const savedContent = content
-
-    try {
-      setSaveStatus('saving')
-      await fileWrite(savedFile, savedContent)
-
-      // 写盘期间用户可能已切换到其他文档：全局同步标记只在仍停留在同一文件时更新，
-      // 避免把 A 的已保存内容误标到 B 头上（那会让 B 出现"未修改却待保存"的假脏状态）
-      if (currentFileRef.current === savedFile) {
-        lastSyncedContentRef.current = savedContent
-      }
-
-      // 回写本次保存文件对应 Tab 的同步标记：脏点随之消失；content 一致条件
-      // 确保不覆盖保存期间产生的新编辑（那种情况下该 Tab 保持脏状态等待下次保存）
-      setTabs((currentTabs) =>
-        currentTabs.map((tab) =>
-          tab.filePath === savedFile && tab.content === savedContent
-            ? { ...tab, lastSyncedContent: savedContent }
-            : tab
-        )
-      )
-
-      setSaveStatus('saved')
-      console.log('File saved successfully')
-
-      // 2秒后重置状态
-      setTimeout(() => {
-        setSaveStatus('idle')
-      }, 1200)
-      return true
-    } catch (error) {
-      console.error('Failed to save file:', error)
-      setSaveStatus('idle')
+    // 外部修改待处理 / 文件已被删除时不写盘：此时写盘要么覆盖其它程序的修改，
+    // 要么把被删掉的文件重建出来。本地修改保留在标签页里，等用户决定。
+    if (isAutoSavePaused()) {
       return false
     }
-  }, [currentFile, content, handleSaveAsFile, hasUnsavedChanges])
 
+    // 写盘前固化本次要写入的文件与内容，写盘期间发生的一切切换都以固化的值为准。
+    // persistTab 会带上"上次与磁盘同步的内容"做版本校验，磁盘已被改写时拒绝保存。
+    setSaveStatus('saving')
+    const saved = await persistTab(activeTabIdRef.current)
+
+    if (saved) {
+      setSaveStatus('saved')
+      setSaveError(null)
+      console.log('File saved successfully')
+
+      // 提示显示一段时间后复位；期间如果又开始了一次新的保存则保持新状态
+      setTimeout(() => {
+        setSaveStatus((status) => (status === 'saved' ? 'idle' : status))
+      }, 1200)
+    }
+
+    return saved
+  }, [currentFile, content, handleSaveAsFile, hasUnsavedChanges, isAutoSavePaused, persistTab])
+
+  // 组件卸载时取消尚未触发的保存重试，避免它再去写一个已经不存在的标签页
+  useEffect(
+    () => () => {
+      if (saveRetryTimerRef.current) {
+        clearTimeout(saveRetryTimerRef.current)
+        saveRetryTimerRef.current = null
+      }
+    },
+    []
+  )
   useEffect(() => {
     let disposed = false
     let unlisten: (() => void) | undefined
@@ -1604,29 +2076,48 @@ function App() {
     }
   }, [loadFile])
 
-  const handleCloseWindow = useCallback(async () => {
-    const latestContent = contentRef.current
-    const latestFile = currentFileRef.current
+  /**
+   * 把所有标签页里尚未落盘的内容写到磁盘，逐个处理，同一时刻只写一个文件。
+   *
+   * 返回 false 表示有内容没能保存（保存失败、外部修改待处理、用户取消了另存为）：
+   * 此时已经切换到对应的标签页并给出了提示，调用方不应继续关闭窗口或退出。
+   *
+   * 此前关闭窗口只处理激活文档。而切换标签页会取消尚未触发的自动保存，后台标签页里
+   * "有修改但还没保存"的内容、以及从不自动保存的未命名文档，都会在关窗时静默丢失。
+   */
+  const flushUnsavedTabs = useCallback(async (): Promise<boolean> => {
+    // 先取消尚未触发的自动保存，避免它与下面的保存并发写同一个文件
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current)
+      autoSaveTimerRef.current = null
+    }
 
-    if (!latestFile && latestContent.trim().length > 0) {
-      const saved = await handleSaveAsFile()
-      if (!saved) {
-        return
+    for (const tab of tabsRef.current) {
+      if (!hasUnsavedContent(tab)) continue
+
+      if (tab.filePath) {
+        if (!(await persistTab(tab.id))) {
+          if (tab.id !== activeTabIdRef.current) switchToTab(tab.id)
+          return false
+        }
+      } else {
+        // 未命名文档没有自动保存：先切到它，让"另存为"对话框对应到用户看得见的文档
+        if (tab.id !== activeTabIdRef.current) switchToTab(tab.id)
+        if (!(await saveTabAs(tab.id))) return false
       }
-    } else if (latestFile && hasUnsavedChanges()) {
-      try {
-        await fileWrite(latestFile, latestContent)
-        lastSyncedContentRef.current = latestContent
-        updateActiveTab((tab) => ({ ...tab, lastSyncedContent: latestContent }))
-      } catch (error) {
-        console.error('Failed to save file before closing:', error)
-        return
-      }
+    }
+
+    return true
+  }, [persistTab, saveTabAs, switchToTab])
+
+  const handleCloseWindow = useCallback(async () => {
+    if (!(await flushUnsavedTabs())) {
+      return
     }
 
     isProgrammaticCloseRef.current = true
     await getCurrentWindow().destroy()
-  }, [handleSaveAsFile, updateActiveTab, hasUnsavedChanges])
+  }, [flushUnsavedTabs])
 
   useEffect(() => {
     let unlisten: (() => void) | undefined
@@ -1667,8 +2158,17 @@ function App() {
       return
     }
 
+    // 外部修改待处理 / 文件已被删除时不自动保存：等用户决定，本地修改留在标签页里
+    if (isAutoSavePaused()) {
+      return
+    }
+
+    // 新一轮编辑：重新允许保存失败后自动重试一次
+    saveRetryCountRef.current = 0
+
     // 设置 500ms 防抖
     autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = null
       handleSaveFile()
     }, 500)
 
@@ -1677,7 +2177,7 @@ function App() {
         clearTimeout(autoSaveTimerRef.current)
       }
     }
-  }, [content, currentFile, handleSaveFile, hasUnsavedChanges])
+  }, [content, currentFile, handleSaveFile, hasUnsavedChanges, isAutoSavePaused])
 
   // 窗口失焦/关闭前强制保存
   useEffect(() => {
@@ -1990,67 +2490,55 @@ function App() {
     return () => window.cancelAnimationFrame(frame)
   }, [viewMode])
 
+  // 外部修改监听：监听器始终对准"当前激活的文档"，事件经防抖、确认文件写稳后再同步
   useEffect(() => {
-    if (!currentFile) {
-      return
-    }
-
     let disposed = false
     let unlisten: (() => void) | undefined
+    let debounceTimer: number | null = null
 
-    void watchCurrentFile().catch((error) => {
+    // 把要监听的文件明确交给 Rust 端。此前这里调用的是无参命令，由 Rust 端自己记着
+    // "上一次打开的文件"；而点击标签页切换文档并不会更新那份记录，于是监听器一直停在
+    // 旧文件上，当前文档的外部修改根本检测不到。未命名文档传 null，停止监听。
+    void watchCurrentFile(currentFile).catch((error) => {
       console.error('Failed to start file watcher:', error)
     })
 
-    void listen<string>('file-changed', async (event) => {
+    if (!currentFile) {
+      return () => {
+        disposed = true
+      }
+    }
+
+    void listen<string>('file-changed', (event) => {
       if (disposed) {
         return
       }
 
       // 事件可能在切换文档后才到达，本处理器闭包捕获的 currentFile 已过期，
-      // 守卫一律改用实时 ref 判断事件文件是否仍是当前激活文件
+      // 守卫一律用实时 ref 判断事件文件是否仍是当前激活文件
       const filePath = event.payload
       if (filePath !== currentFileRef.current) {
         return
       }
 
-      try {
-        const latestContent = await fileRead(filePath)
-
-        // await（IPC 往返）期间用户可能已切换到其他文档，恢复执行后必须重新校验，
-        // 否则旧文件的磁盘内容会被写进切换后的新 Tab——这正是
-        // "A 文档内容串写进 B 文档"的根因
-        if (disposed || filePath !== currentFileRef.current) {
-          return
-        }
-
-        // 激活 Tab 必须仍归属于事件文件，防止状态读取错位
-        const activeTab = tabsRef.current.find((tab) => tab.id === activeTabIdRef.current)
-        if (!activeTab || activeTab.filePath !== filePath) {
-          return
-        }
-
-        // 磁盘内容与已知同步内容一致时无需刷新
-        if (latestContent === activeTab.lastSyncedContent) {
-          return
-        }
-
-        // 本地有未同步修改时不覆盖，避免与其他程序编辑冲突时丢字。
-        // 两组比较各自同源（Tab 对 Tab、全局 ref 对全局 ref），禁止跨 Tab 混比
-        if (activeTab.content !== activeTab.lastSyncedContent) {
-          return
-        }
-        if (contentRef.current !== lastSyncedContentRef.current) {
-          return
-        }
-
-        lastSyncedContentRef.current = latestContent
-        setActiveContent(latestContent)
-        updateTabById(activeTab.id, (tab) => ({ ...tab, lastSyncedContent: latestContent }))
-        setFileError(null)
-      } catch (error) {
-        console.error('Failed to refresh file content:', error)
+      // 激活 Tab 必须仍归属于事件文件，防止状态读取错位
+      const activeTabId = activeTabIdRef.current
+      const activeTab = tabsRef.current.find((tab) => tab.id === activeTabId)
+      if (!activeTab || activeTab.filePath !== filePath) {
+        return
       }
+
+      // 防抖：其它程序保存一次文件会产生多个事件，等事件安静下来只读一次盘。
+      // 同步按标签页进行并自带"标签页仍存在且仍是同一文件"的校验，所以即使防抖期间
+      // 用户切到了别的文档，读到的内容也只会落到它自己所属的标签页上。
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer)
+      }
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null
+        // waitForStable：读完再观察一小段时间，确认对方已经写完才应用，避免显示半截内容
+        void syncTabWithDisk(activeTabId, true)
+      }, EXTERNAL_CHANGE_DEBOUNCE_MS)
     }).then((unsubscribe) => {
       if (disposed) {
         unsubscribe()
@@ -2061,9 +2549,43 @@ function App() {
 
     return () => {
       disposed = true
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer)
+      }
       unlisten?.()
     }
-  }, [currentFile, setActiveContent, updateTabById])
+  }, [currentFile, syncTabWithDisk])
+
+  // 窗口重新获得焦点 / 从后台切回时核对当前文档。
+  // 监听器可能失效（所在目录被删除后重建）、事件可能在窗口隐藏期间丢失，
+  // 这里用一次 stat 兜底：磁盘没变就不会产生任何文件读取。
+  useEffect(() => {
+    let lastCheckAt = 0
+
+    const checkActiveTab = () => {
+      // focus 与 visibilitychange 常在切回窗口的同一时刻先后触发，做一次节流
+      const now = Date.now()
+      if (now - lastCheckAt < 300) return
+      lastCheckAt = now
+
+      const tab = tabsRef.current.find((item) => item.id === activeTabIdRef.current)
+      if (tab?.filePath) {
+        void refreshTabIfStale(tab.id, true)
+      }
+    }
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden) checkActiveTab()
+    }
+
+    window.addEventListener('focus', checkActiveTab)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+
+    return () => {
+      window.removeEventListener('focus', checkActiveTab)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+  }, [refreshTabIfStale])
 
   const updateActiveOutlineFromLine = useCallback(
     (line: number) => {
@@ -2173,6 +2695,13 @@ function App() {
     let contentLength: number | undefined
     setUpdateStatus({ state: 'downloading', version, progress: 0 })
 
+    // 安装更新会直接重启进程（Windows 上安装器启动后本进程立即退出），不经过关闭窗口的
+    // 保存流程：先把所有标签页里未落盘的内容保存好，否则会随进程一起丢失
+    if (!(await flushUnsavedTabs())) {
+      setUpdateStatus({ state: 'available', version })
+      return
+    }
+
     try {
       await update.downloadAndInstall((event: DownloadEvent) => {
         if (event.event === 'Started') {
@@ -2201,7 +2730,62 @@ function App() {
     }
   }
 
+  /** 用户点击"重试"：清掉失败状态，立刻再保存一次激活标签页 */
+  const handleRetrySave = useCallback(() => {
+    setSaveError(null)
+    saveRetryCountRef.current = 0
+    void attemptPersist(activeTabIdRef.current).then((failure) => {
+      if (failure === null) {
+        setSaveStatus('saved')
+        return
+      }
+      handleSaveFailure(activeTabIdRef.current, failure)
+    })
+  }, [attemptPersist, handleSaveFailure])
+
+  /**
+   * 处理提示条上针对"磁盘已被外部修改 / 文件已被删除"的用户选择。
+   * 每个选择都是用户明确授权的动作，因此可以放弃本地内容或跳过磁盘版本校验。
+   */
+  const handleResolveExternalChange = useCallback(
+    async (action: 'reload' | 'overwrite' | 'save-as' | 'recreate') => {
+      const tabId = activeTabIdRef.current
+      const tab = tabsRef.current.find((item) => item.id === tabId)
+      if (!tab?.filePath) return
+
+      if (action === 'save-as') {
+        await saveTabAs(tabId)
+        return
+      }
+
+      if (action === 'reload') {
+        let latestContent: string
+        try {
+          latestContent = await fileRead(tab.filePath)
+        } catch (error) {
+          setFileError(`无法重新加载「${getTabLabel(tab)}」：${getErrorMessage(error)}`)
+          return
+        }
+
+        const currentTab = tabsRef.current.find((item) => item.id === tabId)
+        if (!currentTab || currentTab.filePath !== tab.filePath) return
+        applyExternalContent(tabId, latestContent)
+        setFileError(null)
+        return
+      }
+
+      // overwrite / recreate：以本地内容为准，不做磁盘版本校验
+      if (await persistTab(tabId, null)) {
+        setSaveStatus('saved')
+        setFileError(null)
+      }
+    },
+    [applyExternalContent, persistTab, saveTabAs]
+  )
+
   const isUndoDisabled = isSettingsPageOpen || viewMode !== 'edit' || !canUndo
+  /** 当前激活的标签页；"需要用户处理"的提示条只针对它渲染 */
+  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
   const exportPhaseText = exportStatus.state === 'exporting'
     ? {
         preparing: '准备导出…',
@@ -2337,6 +2921,11 @@ function App() {
 
         <div className="header-actions" aria-label="文档工具栏">
           {saveStatus === 'saved' && <span className="save-status">✓ 已自动保存</span>}
+          {saveStatus === 'error' && (
+            <span className="save-status save-status-error" role="status">
+              保存失败
+            </span>
+          )}
           {!isMacOS && (
             <WindowControls
               onClose={handleCloseWindow}
@@ -2357,6 +2946,73 @@ function App() {
             title="关闭提示"
           >
             ×
+          </button>
+        </div>
+      )}
+      {saveError && (
+        <div className="file-error-banner file-save-error" role="alert">
+          <span>{saveError}</span>
+          <button type="button" className="file-sync-action" onClick={handleRetrySave}>
+            重试
+          </button>
+          <button
+            type="button"
+            className="file-error-dismiss"
+            onClick={() => setSaveError(null)}
+            aria-label="关闭提示"
+            title="关闭提示"
+          >
+            ×
+          </button>
+        </div>
+      )}
+      {activeTab?.externalChangePending && (
+        <div className="file-sync-banner" role="alert">
+          <span>
+            「{getTabLabel(activeTab)}」已被其它程序修改，而这里还有未保存的修改。请选择保留哪一版：
+          </span>
+          <button
+            type="button"
+            className="file-sync-action"
+            onClick={() => void handleResolveExternalChange('reload')}
+            title="放弃这里的修改，载入磁盘上的版本"
+          >
+            重新加载
+          </button>
+          <button
+            type="button"
+            className="file-sync-action"
+            onClick={() => void handleResolveExternalChange('overwrite')}
+            title="用这里的内容覆盖磁盘上的版本"
+          >
+            保留我的修改并覆盖
+          </button>
+          <button
+            type="button"
+            className="file-sync-action"
+            onClick={() => void handleResolveExternalChange('save-as')}
+          >
+            另存为…
+          </button>
+        </div>
+      )}
+      {activeTab?.fileMissing && !activeTab.externalChangePending && (
+        <div className="file-sync-banner" role="alert">
+          <span>「{getTabLabel(activeTab)}」已被删除或移动，自动保存已暂停。</span>
+          <button
+            type="button"
+            className="file-sync-action"
+            onClick={() => void handleResolveExternalChange('recreate')}
+            title="用这里的内容在原来的位置重新建立该文件"
+          >
+            在原位置重新创建
+          </button>
+          <button
+            type="button"
+            className="file-sync-action"
+            onClick={() => void handleResolveExternalChange('save-as')}
+          >
+            另存为…
           </button>
         </div>
       )}
@@ -2514,6 +3170,18 @@ function App() {
                         title={tab.filePath ?? '未命名文档'}
                       >
                         <span className="document-tab-label">{label}</span>
+                        {(tab.externalChangePending || tab.fileMissing) && (
+                          <span
+                            className="document-tab-warning"
+                            title={
+                              tab.externalChangePending
+                                ? '磁盘上的文件已被其它程序修改，请选择保留哪一版'
+                                : '文件已被删除或移动，自动保存已暂停'
+                            }
+                          >
+                            !
+                          </span>
+                        )}
                         {tab.content !== tab.lastSyncedContent && <span className="document-tab-dirty">●</span>}
                         <span
                           role="button"
@@ -2575,6 +3243,8 @@ function App() {
                           {/* 懒挂载：未进入过编辑模式的 Tab 只渲染占位，不创建 CodeMirror */}
                           {tab.editorMounted ? (
                             <Editor
+                              // 每次因外部修改整体替换内容都重新挂载编辑器，让撤销历史不跨越这次替换
+                              key={tab.externalReloadCount}
                               value={tab.content}
                               onChange={(nextContent) => {
                                 if (isActive) setActiveContent(nextContent)

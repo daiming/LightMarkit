@@ -226,6 +226,14 @@ function isImagePath(path: string): boolean {
   return LOCAL_IMAGE_EXTENSION_PATTERN.test(path)
 }
 
+/**
+ * 把 file:// 形式的图片地址转换为本地路径。
+ *
+ * 返回 null 表示"不是可用的本地路径"：协议不是 file:，或者它指向另一台主机。
+ * 图片路径完全由文档内容决定：放行 `file://host/share/a.png` 这类指向其它主机的地址，
+ * 意味着仅打开一个文档，本机就会向任意主机发起 SMB 连接并自动做 NTLM 认证
+ * （Rust 端的 read_image_as_data_url 还有同样的检查作为兜底）。
+ */
 function fileUrlToPath(value: string): string | null {
   try {
     const url = new URL(value)
@@ -236,8 +244,14 @@ function fileUrlToPath(value: string): string | null {
 
     const decodedPath = safeDecodeUrl(url.pathname)
 
-    if (url.host) {
-      return `\\\\${url.host}${decodedPath.replace(/\//g, '\\')}`
+    // 主机名非空且不是本机：file://host/share/a.png 是指向另一台主机的 UNC 路径
+    if (url.host && url.host.toLowerCase() !== 'localhost') {
+      return null
+    }
+
+    // file:////host/share/a.png：主机部分为空、路径以 // 开头，在 Windows 上同样会被当成 UNC
+    if (decodedPath.startsWith('//')) {
+      return null
     }
 
     if (/^\/[a-zA-Z]:\//.test(decodedPath)) {
@@ -328,7 +342,13 @@ export function resolveLocalImagePath(src: string | null, currentFile?: string |
   const decodedSrc = safeDecodeUrl(rawSrc)
   const cleanSrc = stripQueryAndHash(decodedSrc)
 
-  if (WINDOWS_DRIVE_PATH_PATTERN.test(cleanSrc) || cleanSrc.startsWith('\\\\')) {
+  // 以两个分隔符开头的是 UNC / 设备路径（\\host\share、\\?\、\\.\、//host/share），
+  // 与 file://host 一样指向其它主机或设备命名空间，不作为本地图片读取
+  if (cleanSrc.startsWith('\\\\') || cleanSrc.startsWith('//')) {
+    return null
+  }
+
+  if (WINDOWS_DRIVE_PATH_PATTERN.test(cleanSrc)) {
     return isImagePath(cleanSrc) ? cleanSrc : null
   }
 
@@ -336,7 +356,7 @@ export function resolveLocalImagePath(src: string | null, currentFile?: string |
     return cleanSrc
   }
 
-  if (URL_PROTOCOL_PATTERN.test(cleanSrc) || cleanSrc.startsWith('//')) {
+  if (URL_PROTOCOL_PATTERN.test(cleanSrc)) {
     return null
   }
 
@@ -379,12 +399,12 @@ const md = new MarkdownIt({
   // 围栏代码块语法高亮：着色只影响渲染产物（预览/导出 HTML），不会写回 Markdown 源文件
   highlight: (code, language) => highlightCodeBlock(code, language),
 })
-  // 预览为只读视图，复选框仅作展示；勾选请在编辑器中进行
-  .use(taskLists, {
-    enabled: false,
-    label: true,
-    labelAfter: true,
-  })
+  // 预览为只读视图，复选框仅作展示；勾选请在编辑器中进行。
+  // 注意不要开启 label / labelAfter：插件在这两个模式下会把任务项的原始 Markdown 源码
+  // 直接拼进 html_inline token（不经 escapeHtml），等于绕过上方 html:false 的转义，
+  // 使任务项中的任意 HTML 标签（含 <script>、事件属性）原样进入预览与导出文件；
+  // 同时还会把含行内格式的任务项渲染两遍。复选框已禁用，label 本身也没有用途。
+  .use(taskLists, { enabled: false })
   .use(footnote)
   .enable(['table', 'strikethrough'])
 
@@ -513,6 +533,9 @@ md.renderer.rules.image = (tokens, idx, options, env: MarkdownRenderEnv, self) =
   if (localPath) {
     token.attrSet('data-local-src', localPath)
     token.attrSet('data-original-src', rawSrc ?? localPath)
+  } else if (/^[a-z][a-z\d+.-]*:/i.test(rawSrc ?? '')) {
+    // 远程图片：不随请求发送来源页地址（默认会带上应用的页面来源）
+    token.attrSet('referrerpolicy', 'no-referrer')
   }
 
   return defaultImageRenderer

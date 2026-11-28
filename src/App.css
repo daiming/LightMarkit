@@ -82,6 +82,11 @@ body,
   animation: fadeIn 0.3s ease-in;
 }
 
+/* 保存失败时的标题栏状态（与绿色的"已自动保存"相对） */
+.save-status-error {
+  color: #c5221f;
+}
+
 .export-status {
   max-width: 260px;
   overflow: hidden;
@@ -236,6 +241,53 @@ body,
 .file-error-dismiss:hover,
 .file-error-dismiss:focus-visible {
   background-color: rgba(95, 22, 13, 0.1);
+  outline: none;
+}
+
+/* 保存失败提示：错误信息占满剩余宽度，"重试"紧挨关闭按钮 */
+.file-save-error {
+  justify-content: flex-start;
+}
+
+.file-save-error span {
+  flex: 1;
+}
+
+/* 需要用户处理的状态提示条：外部修改待处理、文件被删除或移动（琥珀色，区别于红色的错误） */
+.file-sync-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  min-height: 34px;
+  padding: 6px 12px;
+  color: #7d4e00;
+  font-size: 13px;
+  line-height: 20px;
+  background-color: #fff8c5;
+  border-bottom: 1px solid #d4a72c;
+}
+
+.file-sync-banner span {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.file-sync-action {
+  flex: none;
+  padding: 2px 10px;
+  color: #7d4e00;
+  font-size: 12px;
+  line-height: 20px;
+  background-color: #ffffff;
+  border: 1px solid #d4a72c;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.file-sync-action:hover,
+.file-sync-action:focus-visible {
+  background-color: #fffdf5;
   outline: none;
 }
 
@@ -639,6 +691,13 @@ body,
 .document-tab-dirty {
   color: #1a73e8;
   font-size: 10px;
+}
+
+/* 标签页上的警示标记：外部修改待处理，或文件已被删除/移动（自动保存暂停） */
+.document-tab-warning {
+  color: #9a6700;
+  font-size: 10px;
+  font-weight: 700;
 }
 
 .document-tab-close {

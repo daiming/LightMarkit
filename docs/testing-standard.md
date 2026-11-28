@@ -40,6 +40,7 @@ pnpm tauri:build:local
 - 文件菜单：打开文件、打开文件夹、菜单项显示和关闭行为。
 - 导出菜单：HTML、PDF、Markdown 导出入口和默认文件名。
 - 自动保存：已有文件的内容变更保存、关闭前保存。
+- 文件同步：外部修改自动加载、切换文档与窗口获得焦点时的磁盘核对、冲突提示与处理、文件被删除提示、保存失败提示与重试、关闭窗口与安装更新前保存全部标签页（`src/App.fileSync.test.tsx`）；Rust 端的保存前版本校验、原子写入、格式快照保留与远程图片路径拒绝（`src-tauri/src/lib.rs` 底部的单元测试）。
 - 窗口控制：最小化、最大化、关闭、无标题栏拖拽权限。
 - 视图切换：编辑、分屏、预览三种模式和快捷键。
 - Tauri 权限：新增前端 Tauri API 调用时，必须同步更新 `src-tauri/capabilities/default.json` 并跑 `pnpm tauri:build:local`。

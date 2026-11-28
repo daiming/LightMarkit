@@ -7,9 +7,10 @@ use notify::{recommended_watcher, EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, process};
 use tauri::{
@@ -29,12 +30,73 @@ unsafe extern "C" {
     fn lightmarkit_free_error(error: *mut std::ffi::c_char);
 }
 
+/// 应用级文件状态：当前文件、外部修改监听器、按文件保存的格式快照等。
+///
+/// `file_snapshots` 以规范化路径为键，记录每个已打开文件的原始字节、编码/换行格式、
+/// 最近一次本应用写入的字节以及磁盘戳；条目在标签页关闭时由 `release_file` 释放，
+/// 不再随"当前文件"切换而整体裁剪（否则多标签页下其它文件会丢失格式快照）。
 struct FileState {
     current_file: Mutex<Option<PathBuf>>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
-    watched_path: Mutex<Option<PathBuf>>,
+    /// 当前监听目标。用 Arc 是因为监听回调闭包需要读取"最新拼写"来生成事件载荷。
+    watched_path: Arc<Mutex<Option<PathBuf>>>,
     open_file_delivery: Mutex<OpenFileDeliveryState>,
     file_snapshots: Mutex<HashMap<PathBuf, MarkdownFileSnapshot>>,
+    /// 最近一次导出成功（HTML/PDF）的文件路径，只允许"打开"这个文件，用后清空。
+    last_exported_file: Mutex<Option<PathBuf>>,
+}
+
+impl FileState {
+    /// 创建初始状态。`initial_file` 为启动参数携带的文件（可能不存在）。
+    fn new(initial_file: Option<PathBuf>) -> Self {
+        Self {
+            current_file: Mutex::new(initial_file),
+            watcher: Mutex::new(None),
+            watched_path: Arc::new(Mutex::new(None)),
+            open_file_delivery: Mutex::new(OpenFileDeliveryState::default()),
+            file_snapshots: Mutex::new(HashMap::new()),
+            last_exported_file: Mutex::new(None),
+        }
+    }
+}
+
+/// 磁盘上某一时刻文件的"戳"：长度加最后修改时间。
+///
+/// 只用于"切回标签页 / 窗口重新获得焦点时判断要不要重读"这类廉价检查
+/// （一次 stat，不读文件内容），不用于保存前的冲突判定——同长度且修改时间被保留的
+/// 替换会让它误判为"未变化"，冲突判定一律比较磁盘内容本身。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified_nanos: u128,
+}
+
+/// 读取文件当前的磁盘戳；文件不存在或不是普通文件时返回 `None`。
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+
+    let modified_nanos = metadata
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+
+    Some(FileStamp {
+        len: metadata.len(),
+        modified_nanos,
+    })
+}
+
+/// 已知磁盘戳与当前磁盘戳是否足以判定"磁盘可能变了"。
+///
+/// 任一侧缺失（从未读过、文件被删除）都按"可能变了"处理，交由调用方重读确认；
+/// 只有两侧都有值且完全相等时才认为无需重读。
+fn file_stamp_is_stale(known: Option<FileStamp>, current: Option<FileStamp>) -> bool {
+    !matches!((known, current), (Some(known), Some(current)) if known == current)
 }
 
 #[derive(Default)]
@@ -75,7 +137,15 @@ struct MarkdownFileSnapshot {
     original_bytes: Vec<u8>,
     format: MarkdownFileFormat,
     last_written_bytes: Option<Vec<u8>>,
+    /// 最近一次读取（或本应用写入）该文件时磁盘上的戳，供 `file_needs_reload` 比对。
+    stamp: Option<FileStamp>,
 }
+
+/// `file_read` 在文件不存在时返回的错误码。前端据此把标签页标记为"文件已被删除或移动"。
+const FILE_NOT_FOUND_ERROR: &str = "FILE_NOT_FOUND";
+
+/// `file_write` 在磁盘内容与调用方预期不一致时返回的错误码（见 `write_markdown_file` 的 `base`）。
+const WRITE_CONFLICT_ERROR: &str = "FILE_CONFLICT";
 
 fn same_file_path(left: &Path, right: &Path) -> bool {
     if left == right {
@@ -408,8 +478,17 @@ fn apply_line_ending(content: &str, line_ending: LineEnding) -> String {
     }
 }
 
-fn encode_markdown_content(content: &str, format: MarkdownFileFormat) -> Vec<u8> {
+/// 按 `format` 把编辑器内容编码为文件字节，并返回"是否整体回退成了 UTF-8"。
+///
+/// 旧编码（GBK 等）遇到字符集之外的字符（例如 emoji）时无法在不丢字的前提下映射，
+/// 只能整篇回退为 UTF-8。调用方必须据此更新快照里的编码标记，否则下一次保存会再按
+/// 旧编码写回，文件就会随内容在两种编码之间来回翻转。
+fn encode_markdown_content_checked(
+    content: &str,
+    format: MarkdownFileFormat,
+) -> (Vec<u8>, bool) {
     let formatted = apply_line_ending(content, format.line_ending);
+    let mut used_utf8_fallback = false;
     let mut encoded = match format.encoding {
         MarkdownEncoding::Utf8 => formatted.into_bytes(),
         MarkdownEncoding::Utf16Le => formatted
@@ -423,6 +502,7 @@ fn encode_markdown_content(content: &str, format: MarkdownFileFormat) -> Vec<u8>
         MarkdownEncoding::Legacy(encoding) => {
             let (bytes, _, had_errors) = encoding.encode(&formatted);
             if had_errors {
+                used_utf8_fallback = true;
                 formatted.into_bytes()
             } else {
                 bytes.into_owned()
@@ -440,18 +520,34 @@ fn encode_markdown_content(content: &str, format: MarkdownFileFormat) -> Vec<u8>
         let mut with_bom = Vec::with_capacity(bom.len() + encoded.len());
         with_bom.extend_from_slice(bom);
         with_bom.append(&mut encoded);
-        with_bom
+        encoded = with_bom;
+    }
+
+    (encoded, used_utf8_fallback)
+}
+
+/// 只返回字节的简化版本（供既有单元测试使用）。
+#[cfg(test)]
+fn encode_markdown_content(content: &str, format: MarkdownFileFormat) -> Vec<u8> {
+    encode_markdown_content_checked(content, format).0
+}
+
+/// `bytes_for_snapshot` 的带标记版本：第二个返回值表示是否整体回退成了 UTF-8。
+fn bytes_for_snapshot_checked(
+    content: &str,
+    snapshot: &MarkdownFileSnapshot,
+) -> (Vec<u8>, bool) {
+    if content == snapshot.original_content {
+        (snapshot.original_bytes.clone(), false)
     } else {
-        encoded
+        encode_markdown_content_checked(content, snapshot.format)
     }
 }
 
+/// 只返回字节的简化版本（供既有单元测试使用）。
+#[cfg(test)]
 fn bytes_for_snapshot(content: &str, snapshot: &MarkdownFileSnapshot) -> Vec<u8> {
-    if content == snapshot.original_content {
-        snapshot.original_bytes.clone()
-    } else {
-        encode_markdown_content(content, snapshot.format)
-    }
+    bytes_for_snapshot_checked(content, snapshot).0
 }
 
 fn file_snapshot_key(path: &Path) -> PathBuf {
@@ -511,18 +607,19 @@ fn initial_file_from_args() -> Option<PathBuf> {
     markdown_file_arg_from_args(env::args_os()).filter(|path| path.is_file())
 }
 
-#[tauri::command]
-async fn file_read(path: String, state: State<'_, FileState>) -> Result<String, String> {
-    let path = PathBuf::from(path);
-    ensure_markdown_file_path(&path)?;
-
+/// 读取 Markdown 文件并（在磁盘内容不是本应用刚写入的内容时）更新其格式快照。
+///
+/// 磁盘戳在"读盘之前"取得：若文件在读盘期间又被改写，之后的新鲜度检查会发现戳不一致
+/// 而触发重读——宁可多读一次，也不会漏掉变更。
+fn read_markdown_file(state: &FileState, path: &Path) -> Result<String, String> {
     if !path.is_file() {
-        return Err("Path is not a file".to_string());
+        return Err(FILE_NOT_FOUND_ERROR.to_string());
     }
 
-    let bytes = fs::read(&path).map_err(|e| format!("Failed to read file: {}", e))?;
+    let stamp = file_stamp(path);
+    let bytes = fs::read(path).map_err(|e| format!("Failed to read file: {}", e))?;
     let decoded = decode_markdown_document(&bytes)?;
-    let key = file_snapshot_key(&path);
+    let key = file_snapshot_key(path);
     let mut snapshots = state
         .file_snapshots
         .lock()
@@ -540,66 +637,291 @@ async fn file_read(path: String, state: State<'_, FileState>) -> Result<String, 
                 original_bytes: bytes,
                 format: decoded.format,
                 last_written_bytes: None,
+                stamp,
             },
         );
+    } else if let Some(snapshot) = snapshots.get_mut(&key) {
+        snapshot.stamp = stamp;
     }
 
     Ok(decoded.content)
 }
 
+/// 判断某个已打开文件的磁盘内容是否在"上次读取 / 本应用写入"之后可能变过。
+///
+/// 只做一次 `stat`，不读文件内容，用于切回标签页、窗口重新获得焦点时的廉价检查：
+/// 戳没变就完全不必重读（保持切换流畅），戳变了才由前端真正读取并比较内容。
+fn markdown_file_needs_reload(state: &FileState, path: &Path) -> Result<bool, String> {
+    let key = file_snapshot_key(path);
+    let known = state
+        .file_snapshots
+        .lock()
+        .map_err(|_| "Failed to lock Markdown file snapshots".to_string())?
+        .get(&key)
+        .and_then(|snapshot| snapshot.stamp);
+
+    Ok(file_stamp_is_stale(known, file_stamp(path)))
+}
+
+/// 释放某个文档占用的格式快照（标签页关闭时由前端调用）。
+fn release_markdown_file(state: &FileState, path: &Path) -> Result<(), String> {
+    let key = file_snapshot_key(path);
+    state
+        .file_snapshots
+        .lock()
+        .map_err(|_| "Failed to lock Markdown file snapshots".to_string())?
+        .remove(&key);
+
+    Ok(())
+}
+
 #[tauri::command]
-async fn file_write(
-    path: String,
-    content: String,
-    state: State<'_, FileState>,
-) -> Result<(), String> {
+async fn file_read(path: String, state: State<'_, FileState>) -> Result<String, String> {
     let path = PathBuf::from(path);
     ensure_markdown_file_path(&path)?;
-    let key = file_snapshot_key(&path);
+
+    read_markdown_file(&state, &path)
+}
+
+#[tauri::command]
+async fn file_needs_reload(
+    path: String,
+    state: State<'_, FileState>,
+) -> Result<bool, String> {
+    let path = PathBuf::from(path);
+    ensure_markdown_file_path(&path)?;
+
+    markdown_file_needs_reload(&state, &path)
+}
+
+#[tauri::command]
+async fn release_file(path: String, state: State<'_, FileState>) -> Result<(), String> {
+    release_markdown_file(&state, Path::new(&path))
+}
+
+/// 保存前的版本校验：确认磁盘内容仍是调用方以为的那一版（`base`）。
+///
+/// 这是防止"静默覆盖其它程序修改"的最后一道防线：任何原因漏掉的外部变更
+/// （监听器未对准、事件丢失、标签页有未保存修改时主动放弃刷新等）都会在这里被拦下。
+/// 基准必须由前端按标签页提供，不能取自 Rust 快照——快照会被每一次读盘刷新，
+/// 包括那些结果被前端丢弃的读取。`base` 为 `None` 表示不校验（另存为、重建已删除的文件）。
+fn check_write_precondition(disk_bytes: Option<&[u8]>, base: Option<&str>) -> Result<(), String> {
+    let Some(base) = base else {
+        return Ok(());
+    };
+
+    let Some(bytes) = disk_bytes else {
+        return Err(FILE_NOT_FOUND_ERROR.to_string());
+    };
+
+    let disk_content = decode_markdown_document(bytes)
+        .map_err(|error| format!("Failed to decode file before saving: {}", error))?
+        .content;
+
+    if disk_content != normalize_line_endings(base) {
+        return Err(WRITE_CONFLICT_ERROR.to_string());
+    }
+
+    Ok(())
+}
+
+/// 决定本次保存使用的文件格式（编码 / BOM / 换行）。
+///
+/// 优先用快照里记录的原格式；没有快照时按磁盘上现有文件的字节探测，避免把一个
+/// GBK / UTF-16 / CRLF 文件静默改写成 UTF-8 + LF；磁盘上也没有该文件（新建）时
+/// 使用 UTF-8、无 BOM、LF。
+fn resolve_write_format(
+    snapshot_format: Option<MarkdownFileFormat>,
+    disk_bytes: Option<&[u8]>,
+) -> MarkdownFileFormat {
+    snapshot_format
+        .or_else(|| {
+            disk_bytes
+                .and_then(|bytes| decode_markdown_document(bytes).ok())
+                .map(|decoded| decoded.format)
+        })
+        .unwrap_or(MarkdownFileFormat {
+            encoding: MarkdownEncoding::Utf8,
+            has_bom: false,
+            line_ending: LineEnding::Lf,
+        })
+}
+
+/// 当前时间的纳秒时间戳，用于生成不可预测的临时文件名。
+fn unique_timestamp_nanos() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default()
+}
+
+/// 以"同目录唯一临时文件 + 改名"的方式原子替换 `path` 的内容。
+///
+/// 约束与原因：
+/// - 临时文件名不可预测，并以独占方式创建（`create_new`）。旧实现固定写 `<path>.tmp`
+///   且"存在则截断"：会覆盖别人恰好放在那里的同名文件、会顺着预先放置的链接把内容
+///   写到别处，两次并发保存还会写进同一个临时文件、落盘出两份内容混杂的字节。
+/// - 改名前先把数据刷到磁盘（`sync_all`）：避免断电或崩溃时目录项已切换而数据未落盘，
+///   目标文件变成空文件或半截文件。
+/// - 任一步失败都会清理本次创建的临时文件并返回错误，目标文件保持原样。
+fn write_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .ok_or_else(|| "Failed to resolve parent directory for saving".to_string())?;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| "Unsupported file name for saving".to_string())?;
+
+    // 同目录内撞名（纳秒时间戳相同）的概率极低；万一撞上就换后缀重试
+    for attempt in 0..8u32 {
+        // 文件名以 OsString 逐段拼接，非 UTF-8 文件名也不会被替换成 U+FFFD
+        let mut temp_file_name = OsString::from(".");
+        temp_file_name.push(file_name);
+        temp_file_name.push(format!(
+            ".{}-{}{}.tmp",
+            process::id(),
+            unique_timestamp_nanos(),
+            attempt
+        ));
+        let temp_path = parent.join(temp_file_name);
+
+        let write_result = match OpenOptions::new().write(true).create_new(true).open(&temp_path) {
+            Ok(mut temp_file) => {
+                let result = temp_file
+                    .write_all(bytes)
+                    .and_then(|()| temp_file.sync_all());
+                // Windows 上仍被本进程持有句柄的文件无法被改名，写完后必须先关闭
+                drop(temp_file);
+                result
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Failed to write temp file: {}", error)),
+        };
+
+        if let Err(error) = write_result {
+            let _ = fs::remove_file(&temp_path);
+            return Err(format!("Failed to write temp file: {}", error));
+        }
+
+        // Unix：沿用原文件的权限位，避免私有文件（如 0600）在保存后变成默认权限
+        #[cfg(unix)]
+        if let Ok(permissions) = fs::metadata(path).map(|metadata| metadata.permissions()) {
+            let _ = fs::set_permissions(&temp_path, permissions);
+        }
+
+        return match fs::rename(&temp_path, path) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = fs::remove_file(&temp_path);
+                Err(format!("Failed to rename temp file: {}", error))
+            }
+        };
+    }
+
+    Err("Failed to create a unique temp file for saving".to_string())
+}
+
+/// 把编辑器内容保存到 `path`（见 [`write_markdown_file`] 之上的各辅助函数说明）。
+///
+/// `base` 是调用方认为"磁盘上现在这一版"的内容：为 `Some` 时先做版本校验，磁盘内容
+/// 与之不一致返回 [`WRITE_CONFLICT_ERROR`]、文件不存在返回 [`FILE_NOT_FOUND_ERROR`]，
+/// 两种情况都不会写盘。
+fn write_markdown_file(
+    state: &FileState,
+    path: &Path,
+    content: &str,
+    base: Option<&str>,
+) -> Result<(), String> {
+    // 先看磁盘现状：读到的字节同时用于版本校验与（无快照时的）格式探测，只读一次盘。
+    let disk_bytes = match fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        // "不存在"是合法状态（新建文件，或用户明确选择重建被删除的文件），交由下方校验判断
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("Failed to read file before saving: {}", error)),
+    };
+
+    check_write_precondition(disk_bytes.as_deref(), base)?;
+
+    let key = file_snapshot_key(path);
     let bytes = {
         let snapshots = state
             .file_snapshots
             .lock()
             .map_err(|_| "Failed to lock Markdown file snapshots".to_string())?;
 
-        snapshots.get(&key).map_or_else(
-            || content.as_bytes().to_vec(),
-            |snapshot| bytes_for_snapshot(&content, snapshot),
-        )
+        snapshots.get(&key).map(|snapshot| {
+            let (bytes, used_utf8_fallback) = bytes_for_snapshot_checked(content, snapshot);
+            (bytes, used_utf8_fallback, snapshot.format)
+        })
     };
 
-    let temp_path = format!("{}.tmp", path.to_string_lossy());
-    fs::write(&temp_path, &bytes).map_err(|e| format!("Failed to write temp file: {}", e))?;
+    let (bytes, used_utf8_fallback, format) = match bytes {
+        Some(encoded) => encoded,
+        // 没有快照：沿用磁盘上现有文件的格式，避免把 GBK / UTF-16 / CRLF 文件静默改写
+        None => {
+            let format = resolve_write_format(None, disk_bytes.as_deref());
+            let (bytes, used_utf8_fallback) = encode_markdown_content_checked(content, format);
+            (bytes, used_utf8_fallback, format)
+        }
+    };
 
-    fs::rename(&temp_path, &path).map_err(|e| {
-        let _ = fs::remove_file(&temp_path);
-        format!("Failed to rename temp file: {}", e)
-    })?;
+    write_file_atomically(path, &bytes)?;
 
+    // 落盘成功后再登记快照。键必须重新计算：新建文件此前不存在，规范化会失败并退回原始
+    // 路径，与文件存在之后的规范化结果不一致，只有创建之后取键才能与后续读写命中同一条目。
+    let key = file_snapshot_key(path);
+    let stamp = file_stamp(path);
     let mut snapshots = state
         .file_snapshots
         .lock()
         .map_err(|_| "Failed to lock Markdown file snapshots".to_string())?;
 
     if let Some(snapshot) = snapshots.get_mut(&key) {
+        // 旧编码整体回退成 UTF-8 后同步格式标记，避免下次保存又按旧编码写回；
+        // "内容改回原样即恢复原始字节"的基准也要跟着换成这次落盘的 UTF-8 字节，
+        // 否则把 emoji 删掉之后会把最初的 GBK 字节原样写回，编码再次翻转。
+        if used_utf8_fallback {
+            snapshot.original_content = normalize_line_endings(content);
+            snapshot.original_bytes = bytes.clone();
+            snapshot.format.encoding = MarkdownEncoding::Utf8;
+        }
         snapshot.last_written_bytes = Some(bytes);
+        snapshot.stamp = stamp;
     } else {
         snapshots.insert(
-            file_snapshot_key(&path),
+            key,
             MarkdownFileSnapshot {
-                original_content: normalize_line_endings(&content),
+                original_content: normalize_line_endings(content),
                 original_bytes: bytes,
-                format: MarkdownFileFormat {
-                    encoding: MarkdownEncoding::Utf8,
-                    has_bom: false,
-                    line_ending: detect_line_ending(&content),
+                format: if used_utf8_fallback {
+                    MarkdownFileFormat {
+                        encoding: MarkdownEncoding::Utf8,
+                        ..format
+                    }
+                } else {
+                    format
                 },
                 last_written_bytes: None,
+                stamp,
             },
         );
     }
 
     Ok(())
+}
+
+#[tauri::command]
+async fn file_write(
+    path: String,
+    content: String,
+    base: Option<String>,
+    state: State<'_, FileState>,
+) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    ensure_markdown_file_path(&path)?;
+
+    write_markdown_file(&state, &path, &content, base.as_deref())
 }
 
 fn image_mime_type(path: &Path) -> Option<&'static str> {
@@ -621,12 +943,74 @@ fn image_mime_type(path: &Path) -> Option<&'static str> {
     }
 }
 
-#[tauri::command]
-async fn read_image_as_data_url(path: String) -> Result<String, String> {
-    let image_path = PathBuf::from(&path);
+/// 路径是否以两个路径分隔符开头，即指向另一台主机（UNC）或设备命名空间。
+///
+/// 仅 Windows 有意义：`\\host\share\a.png`、`//host/share/a.png`、`\\?\…` 都会让系统去
+/// 访问别的机器；macOS / Linux 上这类字符串只是带斜杠的本地文件名。
+fn is_remote_machine_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+
+        let mut units = path.as_os_str().encode_wide();
+        let is_separator = |unit: u16| unit == b'\\' as u16 || unit == b'/' as u16;
+        matches!((units.next(), units.next()), (Some(first), Some(second)) if is_separator(first) && is_separator(second))
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// 取 UNC 路径的 `\\server\share` 前缀（统一为反斜杠并转小写）；不是 UNC 时返回 `None`。
+fn unc_share_prefix(path: &Path) -> Option<String> {
+    if !is_remote_machine_path(path) {
+        return None;
+    }
+
+    let text = path.to_string_lossy().replace('/', "\\");
+    let mut remainder = text.trim_start_matches('\\').splitn(2, '\\');
+    let server = remainder.next()?;
+    // 第二段可能还带着 share 之后的子路径，只取到下一个分隔符为止
+    let share = remainder.next()?.split('\\').next().unwrap_or_default();
+    if server.is_empty() || share.is_empty() {
+        return None;
+    }
+
+    Some(format!("\\\\{}\\{}", server, share).to_lowercase())
+}
+
+/// 图片路径是否指向"当前文档所在共享之外"的远程主机。
+///
+/// 图片路径完全由文档内容决定。放行 `\\host\share\a.png` 这类路径意味着：仅打开一个
+/// 文档，本机就会向任意主机发起 SMB 连接并自动做 NTLM 认证。唯一的例外是文档本身就
+/// 放在网络共享上、引用同一共享里的图片——这种用法需要保留。
+fn is_foreign_remote_image_path(state: &FileState, image_path: &Path) -> bool {
+    if !is_remote_machine_path(image_path) {
+        return false;
+    }
+
+    let image_share = unc_share_prefix(image_path);
+    let document_share = state
+        .watched_path
+        .lock()
+        .ok()
+        .and_then(|watched| watched.as_ref().and_then(|path| unc_share_prefix(path)));
+
+    image_share.is_none() || image_share != document_share
+}
+
+/// 读取图片并编码为 data URL（`read_image_as_data_url` 命令的实现）。
+fn read_image_file(state: &FileState, image_path: &Path) -> Result<String, String> {
+    if is_foreign_remote_image_path(state, image_path) {
+        return Err("Remote image paths are not supported".to_string());
+    }
+
     let mime_type =
-        image_mime_type(&image_path).ok_or_else(|| "Unsupported image format".to_string())?;
-    let metadata = fs::metadata(&image_path).map_err(|e| format!("Failed to read image: {}", e))?;
+        image_mime_type(image_path).ok_or_else(|| "Unsupported image format".to_string())?;
+    let metadata = fs::metadata(image_path).map_err(|e| format!("Failed to read image: {}", e))?;
 
     if !metadata.is_file() {
         return Err("Image path is not a file".to_string());
@@ -636,10 +1020,18 @@ async fn read_image_as_data_url(path: String) -> Result<String, String> {
         return Err("Image is too large to embed".to_string());
     }
 
-    let image_data = fs::read(&image_path).map_err(|e| format!("Failed to read image: {}", e))?;
+    let image_data = fs::read(image_path).map_err(|e| format!("Failed to read image: {}", e))?;
     let encoded_data = general_purpose::STANDARD.encode(image_data);
 
     Ok(format!("data:{};base64,{}", mime_type, encoded_data))
+}
+
+#[tauri::command]
+async fn read_image_as_data_url(
+    path: String,
+    state: State<'_, FileState>,
+) -> Result<String, String> {
+    read_image_file(&state, Path::new(&path))
 }
 
 #[tauri::command]
@@ -648,24 +1040,22 @@ async fn get_current_file(state: State<'_, FileState>) -> Result<Option<String>,
     Ok(current.as_ref().map(|p| p.to_string_lossy().to_string()))
 }
 
+/// 更新"当前文件"（最近一次经打开流程载入的文件，用于启动恢复）。
+///
+/// 只更新这一个字段。此前这里会顺带把格式快照裁剪到只剩当前文件，导致多标签页下
+/// 其它文档在保存时丢失编码 / 换行信息；快照现在随标签页关闭由 `release_file` 释放。
+fn set_current_file_path(state: &FileState, path: Option<PathBuf>) -> Result<(), String> {
+    let mut current = state
+        .current_file
+        .lock()
+        .map_err(|_| "Failed to lock current file state".to_string())?;
+    *current = path;
+    Ok(())
+}
+
 #[tauri::command]
 async fn set_current_file(path: Option<String>, state: State<'_, FileState>) -> Result<(), String> {
-    let next_path = path.map(PathBuf::from);
-    {
-        let mut current = state
-            .current_file
-            .lock()
-            .map_err(|_| "Failed to lock current file state".to_string())?;
-        *current = next_path.clone();
-    }
-
-    let next_key = next_path.as_deref().map(file_snapshot_key);
-    state
-        .file_snapshots
-        .lock()
-        .map_err(|_| "Failed to lock Markdown file snapshots".to_string())?
-        .retain(|key, _| next_key.as_ref() == Some(key));
-    Ok(())
+    set_current_file_path(&state, path.map(PathBuf::from))
 }
 
 #[tauri::command]
@@ -694,42 +1084,50 @@ async fn mark_frontend_ready(
     Ok(())
 }
 
-#[tauri::command]
-async fn watch_current_file(
-    app: tauri::AppHandle,
-    state: State<'_, FileState>,
+/// 让外部修改监听器对准 `path`（`None` 表示当前没有文件，停止监听）。
+///
+/// 监听的是文件所在目录（非递归）：直接监听文件本身时，文件被"写临时文件再改名"替换
+/// （多数编辑器的保存方式）后监听会失效。回调只对落在监听目标上的相关事件发
+/// `file-changed`，载荷使用监听目标的"当前拼写"——前端按字符串相等匹配事件，
+/// 同一文件换了大小写或分隔符写法时也必须跟得上。
+///
+/// `force` 为真时即使目标未变也重建监听器，用于监听可能已经失效的场景
+/// （例如所在目录被删除后重建：系统会取消原监听且不会自动恢复）。
+fn watch_file(
+    state: &FileState,
+    app: &tauri::AppHandle,
+    path: Option<&Path>,
+    force: bool,
 ) -> Result<(), String> {
-    let current_file = {
-        let current = state
-            .current_file
-            .lock()
-            .map_err(|_| "Failed to lock current file state".to_string())?;
-        current.clone()
-    };
-
-    let Some(path) = current_file else {
-        let mut watcher = state
+    let Some(path) = path.filter(|path| !path.as_os_str().is_empty()) else {
+        // 先停掉旧监听器再清空目标：监听回调会读取目标，顺序反过来可能互相等锁
+        let previous = state
             .watcher
             .lock()
-            .map_err(|_| "Failed to lock watcher state".to_string())?;
-        let mut watched_path = state
+            .map_err(|_| "Failed to lock watcher state".to_string())
+            .ok()
+            .and_then(|mut watcher| watcher.take());
+        drop(previous);
+
+        *state
             .watched_path
             .lock()
-            .map_err(|_| "Failed to lock watched path state".to_string())?;
-        *watcher = None;
-        *watched_path = None;
+            .map_err(|_| "Failed to lock watched path state".to_string())? = None;
         return Ok(());
     };
 
     {
-        let watched_path = state
+        let mut watched_path = state
             .watched_path
             .lock()
             .map_err(|_| "Failed to lock watched path state".to_string())?;
-        if watched_path
-            .as_ref()
-            .is_some_and(|existing| same_file_path(existing, &path))
+        if !force
+            && watched_path
+                .as_ref()
+                .is_some_and(|existing| same_file_path(existing, path))
         {
+            // 同一文件换了拼写：保留现有监听器，只更新拼写以供事件载荷使用
+            *watched_path = Some(path.to_path_buf());
             return Ok(());
         }
     }
@@ -745,7 +1143,7 @@ async fn watch_current_file(
     }
 
     let app_handle = app.clone();
-    let watched_file = path.clone();
+    let watched_path = Arc::clone(&state.watched_path);
     let mut watcher = recommended_watcher(move |result: notify::Result<notify::Event>| {
         let event = match result {
             Ok(event) => event,
@@ -759,12 +1157,21 @@ async fn watch_current_file(
             return;
         }
 
-        let should_refresh = event
+        // 每次事件都读取最新拼写，而不是用创建监听器时的那一份
+        let watched_file = watched_path
+            .lock()
+            .ok()
+            .and_then(|watched| watched.as_ref().cloned());
+
+        let Some(watched_file) = watched_file else {
+            return;
+        };
+
+        if event
             .paths
             .iter()
-            .any(|event_path| same_file_path(event_path, &watched_file));
-
-        if should_refresh {
+            .any(|event_path| same_file_path(event_path, &watched_file))
+        {
             let _ = app_handle.emit("file-changed", watched_file.to_string_lossy().to_string());
         }
     })
@@ -775,19 +1182,35 @@ async fn watch_current_file(
         .map_err(|error| format!("Failed to watch file directory: {}", error))?;
 
     {
+        // 旧监听器在这里被替换并销毁；此刻不持有 watched_path 的锁，回调不会被迫等待
         let mut watcher_guard = state
             .watcher
             .lock()
             .map_err(|_| "Failed to lock watcher state".to_string())?;
-        let mut watched_path = state
-            .watched_path
-            .lock()
-            .map_err(|_| "Failed to lock watched path state".to_string())?;
         *watcher_guard = Some(watcher);
-        *watched_path = Some(path);
     }
+    *state
+        .watched_path
+        .lock()
+        .map_err(|_| "Failed to lock watched path state".to_string())? =
+        Some(path.to_path_buf());
 
     Ok(())
+}
+
+#[tauri::command]
+async fn watch_current_file(
+    app: tauri::AppHandle,
+    path: Option<String>,
+    force: Option<bool>,
+    state: State<'_, FileState>,
+) -> Result<(), String> {
+    watch_file(
+        &state,
+        &app,
+        path.as_deref().map(Path::new),
+        force.unwrap_or(false),
+    )
 }
 
 /// 将 Windows 上 `fs::canonicalize` 产生的 verbatim 路径前缀还原为普通路径形式。
@@ -1203,8 +1626,20 @@ fn export_pdf_with_macos_webkit(html_path: &Path, pdf_path: &Path) -> Result<(),
     Err(format!("Safari PDF 导出失败: {}", message))
 }
 
+/// 记录最近一次导出成功的文件，`open_exported_file` 只允许打开它。
+fn remember_exported_file(state: &FileState, path: &Path) {
+    if let Ok(mut last_exported) = state.last_exported_file.lock() {
+        *last_exported = Some(path.to_path_buf());
+    }
+}
+
 #[tauri::command]
-async fn export_html(file_path: String, html_content: String, title: String) -> Result<(), String> {
+async fn export_html(
+    file_path: String,
+    html_content: String,
+    title: String,
+    state: State<'_, FileState>,
+) -> Result<(), String> {
     let output_path = PathBuf::from(&file_path);
     ensure_export_file_path(&output_path, &["html", "htm"])?;
     let escaped_title = escape_html_text(&title);
@@ -1224,25 +1659,65 @@ async fn export_html(file_path: String, html_content: String, title: String) -> 
         escaped_title, EXPORT_DOCUMENT_STYLE, html_content
     );
 
-    let temp_path = format!("{}.tmp", file_path);
-    fs::write(&temp_path, full_html).map_err(|e| format!("Failed to write HTML file: {}", e))?;
-    fs::rename(&temp_path, &file_path).map_err(|e| {
-        let _ = fs::remove_file(&temp_path);
-        format!("Failed to save HTML file: {}", e)
-    })?;
+    write_file_atomically(&output_path, full_html.as_bytes())
+        .map_err(|error| format!("Failed to save HTML file: {}", error))?;
+    remember_exported_file(&state, &output_path);
+
+    Ok(())
+}
+
+/// "打开导出文件"的权限校验：只放行本次会话中刚导出成功的 HTML / PDF。
+///
+/// 这个功能调用的是 opener 插件的 `open_path` 方法，它直接交给系统"打开"，不经过
+/// capabilities 里为 opener 配置的目录白名单（白名单只在插件自己的命令里检查）。
+/// 正常使用中调用方只有导出完成对话框；但万一页面里被执行了脚本，没有校验的话这个
+/// 命令就等于"用默认程序打开任意文件"。因此把可打开范围绑定到最近一次导出的路径。
+fn ensure_openable_export(path: &Path, last_exported: Option<&Path>) -> Result<(), String> {
+    ensure_export_file_path(path, &["html", "htm", "pdf"])?;
+
+    if !last_exported.is_some_and(|exported| same_file_path(exported, path)) {
+        return Err("Only a file exported in this session can be opened".to_string());
+    }
+
+    if !path.is_file() {
+        return Err("The exported file no longer exists".to_string());
+    }
 
     Ok(())
 }
 
 #[tauri::command]
-fn open_exported_file(app: tauri::AppHandle, file_path: String) -> Result<(), String> {
+fn open_exported_file(
+    app: tauri::AppHandle,
+    file_path: String,
+    state: State<'_, FileState>,
+) -> Result<(), String> {
+    let path = PathBuf::from(&file_path);
+    let last_exported = state
+        .last_exported_file
+        .lock()
+        .map_err(|_| "Failed to lock exported file state".to_string())?
+        .clone();
+
+    ensure_openable_export(&path, last_exported.as_deref())?;
+
+    // 用后清空：打开一次之后这个路径就不再享有特权
+    if let Ok(mut last_exported) = state.last_exported_file.lock() {
+        *last_exported = None;
+    }
+
     app.opener()
         .open_path(file_path, None::<&str>)
         .map_err(|error| format!("Failed to open exported file: {}", error))
 }
 
 #[tauri::command]
-async fn export_pdf(file_path: String, html_content: String, title: String) -> Result<(), String> {
+async fn export_pdf(
+    file_path: String,
+    html_content: String,
+    title: String,
+    state: State<'_, FileState>,
+) -> Result<(), String> {
     let output_path = PathBuf::from(&file_path);
     ensure_export_file_path(&output_path, &["pdf"])?;
     let escaped_title = escape_html_text(&title);
@@ -1289,6 +1764,7 @@ async fn export_pdf(file_path: String, html_content: String, title: String) -> R
             let _ = fs::remove_file(&temp_pdf_path);
             format!("Failed to save native PDF file: {}", error)
         })?;
+        remember_exported_file(&state, &output_path);
         return Ok(());
     }
 
@@ -1297,6 +1773,10 @@ async fn export_pdf(file_path: String, html_content: String, title: String) -> R
             headless: true,
             path: default_executable().ok(),
             window_size: Some((PDF_VIEWPORT_WIDTH, PDF_VIEWPORT_HEIGHT)),
+            // headless_chrome 的默认值是 true（会附带 --ignore-certificate-errors）。
+            // 导出页面里的远程图片走 HTTPS 时不应放弃证书校验，否则网络中间人
+            // 可以替换导出内容中的图片。
+            ignore_certificate_errors: false,
             ..Default::default()
         })
         .map_err(|e| format!("Failed to launch browser: {}", e))?;
@@ -1523,12 +2003,9 @@ async fn export_pdf(file_path: String, html_content: String, title: String) -> R
     let _ = fs::remove_file(&temp_html_path);
     let pdf_data = pdf_result?;
 
-    let temp_path = format!("{}.tmp", file_path);
-    fs::write(&temp_path, pdf_data).map_err(|e| format!("Failed to write PDF file: {}", e))?;
-    fs::rename(&temp_path, &file_path).map_err(|e| {
-        let _ = fs::remove_file(&temp_path);
-        format!("Failed to save PDF file: {}", e)
-    })?;
+    write_file_atomically(&output_path, &pdf_data)
+        .map_err(|error| format!("Failed to save PDF file: {}", error))?;
+    remember_exported_file(&state, &output_path);
 
     Ok(())
 }
@@ -1653,16 +2130,12 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(FileState {
-            current_file: Mutex::new(initial_file),
-            watcher: Mutex::new(None),
-            watched_path: Mutex::new(None),
-            open_file_delivery: Mutex::new(OpenFileDeliveryState::default()),
-            file_snapshots: Mutex::new(HashMap::new()),
-        })
+        .manage(FileState::new(initial_file))
         .invoke_handler(tauri::generate_handler![
             file_read,
             file_write,
+            file_needs_reload,
+            release_file,
             read_image_as_data_url,
             get_current_file,
             set_current_file,
@@ -1846,6 +2319,7 @@ mod tests {
             original_bytes: original.clone(),
             format: decoded.format,
             last_written_bytes: None,
+            stamp: None,
         };
 
         assert_eq!(bytes_for_snapshot(&decoded.content, &snapshot), original);
@@ -1860,6 +2334,7 @@ mod tests {
             original_bytes: original.clone(),
             format: decoded.format,
             last_written_bytes: None,
+            stamp: None,
         };
 
         assert_eq!(bytes_for_snapshot(&decoded.content, &snapshot), original);
@@ -1924,6 +2399,315 @@ mod tests {
         let expected_dir = strip_verbatim_prefix(&fs::canonicalize(&dir).unwrap());
         assert_eq!(Path::new(&entry.path), Path::new(&expected_dir).join("笔记.md"));
 
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 创建本测试专用的空临时目录。名称含进程号与纳秒时间戳，避免并行测试互相干扰。
+    fn temp_test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "lightmarkit-{}-{}-{}",
+            name,
+            std::process::id(),
+            unique_timestamp_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("创建临时目录失败");
+        dir
+    }
+
+    /// 目录直接子项的文件名（排序后），用于断言没有残留的临时文件。
+    fn entry_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .expect("读取临时目录失败")
+            .map(|entry| {
+                entry
+                    .expect("读取目录项失败")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn atomic_write_replaces_content_without_leaving_temp_files() {
+        let dir = temp_test_dir("atomic-ok");
+        let file = dir.join("note.md");
+        fs::write(&file, "old").unwrap();
+
+        write_file_atomically(&file, b"new content").expect("原子写入应成功");
+
+        assert_eq!(fs::read(&file).unwrap(), b"new content");
+        assert_eq!(entry_names(&dir), vec!["note.md".to_string()]);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn atomic_write_leaves_a_preexisting_tmp_file_alone() {
+        // 旧实现固定写 <文件名>.tmp 且"存在则截断"，会静默吞掉别人恰好放在那里的同名文件
+        let dir = temp_test_dir("atomic-keep-tmp");
+        let file = dir.join("note.md");
+        let bystander = dir.join("note.md.tmp");
+        fs::write(&file, "old").unwrap();
+        fs::write(&bystander, "someone else's file").unwrap();
+
+        write_file_atomically(&file, b"new").expect("原子写入应成功");
+
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        assert_eq!(fs::read(&bystander).unwrap(), b"someone else's file");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn atomic_write_reports_failure_and_cleans_up() {
+        let dir = temp_test_dir("atomic-fail");
+        // 目标位置是一个目录：改名必然失败（各平台一致，且不依赖文件系统对只读属性的处理）
+        let target = dir.join("note.md");
+        fs::create_dir(&target).unwrap();
+
+        let error = write_file_atomically(&target, b"content").expect_err("覆盖目录应失败");
+
+        assert!(!error.is_empty());
+        assert!(target.is_dir(), "失败后目标应保持原样");
+        assert_eq!(
+            entry_names(&dir),
+            vec!["note.md".to_string()],
+            "失败后不应残留临时文件"
+        );
+
+        // 目标所在目录不存在：返回错误而不是 panic
+        let missing = dir.join("missing").join("note.md");
+        assert!(write_file_atomically(&missing, b"content").is_err());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn write_precondition_rejects_stale_base() {
+        assert_eq!(check_write_precondition(None, None), Ok(()));
+        // 磁盘是 CRLF、基准是归一化后的 LF：属于同一内容
+        assert_eq!(check_write_precondition(Some(b"a\r\nb\r\n"), Some("a\nb\n")), Ok(()));
+        // 磁盘已被其它程序改写：必须拒绝，返回冲突错误码
+        assert_eq!(
+            check_write_precondition(Some(b"other"), Some("mine")),
+            Err(WRITE_CONFLICT_ERROR.to_string())
+        );
+        // 带基准但文件已不存在：不得静默重建
+        assert_eq!(
+            check_write_precondition(None, Some("mine")),
+            Err(FILE_NOT_FOUND_ERROR.to_string())
+        );
+    }
+
+    #[test]
+    fn saving_rejects_overwrite_of_external_change() {
+        let dir = temp_test_dir("save-conflict");
+        let file = dir.join("note.md");
+        let state = FileState::new(None);
+        fs::write(&file, "v1\n").unwrap();
+        assert_eq!(read_markdown_file(&state, &file).unwrap(), "v1\n");
+
+        // 其它程序改写了文件；此时标签页有未保存修改，这次读取的结果会被前端丢弃
+        fs::write(&file, "v2\n").unwrap();
+        assert_eq!(read_markdown_file(&state, &file).unwrap(), "v2\n");
+
+        // 自动保存带着"标签页以为的磁盘版本"前来写盘：必须被拒绝，磁盘保持 v2
+        let error = write_markdown_file(&state, &file, "v1 edited\n", Some("v1\n"))
+            .expect_err("磁盘已变时应拒绝保存");
+        assert_eq!(error, WRITE_CONFLICT_ERROR);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "v2\n");
+
+        // 磁盘与基准一致时正常保存
+        write_markdown_file(&state, &file, "v2 edited\n", Some("v2\n")).expect("基准一致时应保存成功");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "v2 edited\n");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn saving_does_not_resurrect_a_deleted_file_unless_asked() {
+        let dir = temp_test_dir("save-missing");
+        let file = dir.join("note.md");
+        let state = FileState::new(None);
+        fs::write(&file, "v1\n").unwrap();
+        read_markdown_file(&state, &file).unwrap();
+        fs::remove_file(&file).unwrap();
+
+        let error = write_markdown_file(&state, &file, "edited\n", Some("v1\n"))
+            .expect_err("文件已删除时应拒绝保存");
+        assert_eq!(error, FILE_NOT_FOUND_ERROR);
+        assert!(!file.exists(), "拒绝保存时不得重建文件");
+
+        // 不带基准（用户明确选择"在原位置重新创建"）时允许重建
+        write_markdown_file(&state, &file, "edited\n", None).expect("明确重建时应成功");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "edited\n");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn saving_keeps_disk_format_when_snapshot_is_missing() {
+        // 没有快照时按磁盘上现有文件的格式写，而不是把 GBK + CRLF 静默转成 UTF-8 + LF
+        let dir = temp_test_dir("save-format");
+        let file = dir.join("note.md");
+        let state = FileState::new(None);
+        let (original, _, _) = GBK.encode("# 标题\r\n正文\r\n");
+        fs::write(&file, original.as_ref()).unwrap();
+
+        write_markdown_file(&state, &file, "# 标题\n新内容\n", None).expect("保存应成功");
+
+        let (expected, _, had_errors) = GBK.encode("# 标题\r\n新内容\r\n");
+        assert!(!had_errors);
+        assert_eq!(fs::read(&file).unwrap(), expected.as_ref());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn snapshot_survives_switching_to_another_file() {
+        let dir = temp_test_dir("snapshot-keep");
+        let file_a = dir.join("a.md");
+        let file_b = dir.join("b.md");
+        let state = FileState::new(None);
+        fs::write(&file_a, b"\xef\xbb\xbf# A\r\n").unwrap();
+        fs::write(&file_b, "# B\n").unwrap();
+
+        assert_eq!(read_markdown_file(&state, &file_a).unwrap(), "# A\n");
+        // 打开第二个文件：旧实现会在这里把 a.md 的快照裁掉
+        set_current_file_path(&state, Some(file_b.clone())).unwrap();
+        assert_eq!(read_markdown_file(&state, &file_b).unwrap(), "# B\n");
+
+        write_markdown_file(&state, &file_a, "# A edited\n", Some("# A\n")).unwrap();
+        assert_eq!(
+            fs::read(&file_a).unwrap(),
+            b"\xef\xbb\xbf# A edited\r\n",
+            "切回 a.md 保存时应保留 BOM 与 CRLF"
+        );
+
+        // 标签页关闭时才释放快照；释放后该文件被视作"需要重新读取"
+        release_markdown_file(&state, &file_a).unwrap();
+        assert!(markdown_file_needs_reload(&state, &file_a).unwrap());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn legacy_encoding_fallback_settles_on_utf8() {
+        let dir = temp_test_dir("save-legacy");
+        let file = dir.join("note.md");
+        let state = FileState::new(None);
+        let (original, _, _) = GBK.encode("# 标题\r\n");
+        fs::write(&file, original.as_ref()).unwrap();
+        assert_eq!(read_markdown_file(&state, &file).unwrap(), "# 标题\n");
+
+        // 输入一个 GBK 无法表示的字符：整篇回退为 UTF-8（换行格式保留）
+        write_markdown_file(&state, &file, "# 标题 😀\n", Some("# 标题\n")).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "# 标题 😀\r\n");
+
+        // 删掉该字符后再次保存：必须仍是 UTF-8，而不是又变回 GBK
+        write_markdown_file(&state, &file, "# 标题\n", Some("# 标题 😀\n")).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), "# 标题\r\n".as_bytes());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn needs_reload_tracks_disk_changes() {
+        let dir = temp_test_dir("stamp");
+        let file = dir.join("note.md");
+        let state = FileState::new(None);
+        fs::write(&file, "same length").unwrap();
+        read_markdown_file(&state, &file).unwrap();
+        assert!(!markdown_file_needs_reload(&state, &file).unwrap(), "刚读完不应需要重读");
+
+        // 长度变化：磁盘戳必然不同
+        fs::write(&file, "changed content").unwrap();
+        assert!(markdown_file_needs_reload(&state, &file).unwrap(), "磁盘变化后应需要重读");
+
+        // 重新读取后恢复一致；本应用自己保存之后同样保持一致
+        read_markdown_file(&state, &file).unwrap();
+        assert!(!markdown_file_needs_reload(&state, &file).unwrap());
+        write_markdown_file(&state, &file, "saved by app\n", Some("changed content")).unwrap();
+        assert!(
+            !markdown_file_needs_reload(&state, &file).unwrap(),
+            "自己保存后不应被当成外部修改"
+        );
+
+        // 文件被删除：按"可能变了"处理，交由前端重读并提示
+        fs::remove_file(&file).unwrap();
+        assert!(markdown_file_needs_reload(&state, &file).unwrap());
+
+        let stamp = FileStamp {
+            len: 1,
+            modified_nanos: 1,
+        };
+        assert!(file_stamp_is_stale(None, None));
+        assert!(file_stamp_is_stale(Some(stamp), None));
+        assert!(!file_stamp_is_stale(Some(stamp), Some(stamp)));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn remote_image_paths_are_rejected_unless_on_the_document_share() {
+        let state = FileState::new(None);
+
+        assert!(!is_remote_machine_path(Path::new(r"C:\images\a.png")));
+        assert!(!is_remote_machine_path(Path::new("/usr/share/a.png")));
+        assert_eq!(
+            unc_share_prefix(Path::new(r"\\Server\Share\sub\a.png")).as_deref(),
+            Some(r"\\server\share")
+        );
+        assert!(unc_share_prefix(Path::new(r"C:\a.png")).is_none());
+
+        let local = temp_test_dir("image-local");
+        let image = local.join("a.png");
+        fs::write(&image, b"\x89PNG").unwrap();
+        assert_eq!(
+            read_image_file(&state, &image).unwrap(),
+            "data:image/png;base64,iVBORw=="
+        );
+
+        for path in [
+            r"\\attacker\share\a.png",
+            r"//attacker/share/a.png",
+            r"\\?\C:\a.png",
+            r"\\.\C:\a.png",
+        ] {
+            let error = read_image_file(&state, Path::new(path)).expect_err("远程 / 设备路径应被拒绝");
+            assert_eq!(error, "Remote image paths are not supported", "{}", path);
+        }
+
+        // 例外：文档本身放在网络共享上，引用同一共享里的图片
+        *state.watched_path.lock().unwrap() = Some(PathBuf::from(r"\\Server\Share\doc.md"));
+        let error = read_image_file(&state, Path::new(r"\\server\share\a.png")).unwrap_err();
+        assert_ne!(
+            error, "Remote image paths are not supported",
+            "同一共享上的图片不应被当作远程路径拒绝"
+        );
+        assert_eq!(
+            read_image_file(&state, Path::new(r"\\other\share\a.png")).unwrap_err(),
+            "Remote image paths are not supported"
+        );
+        fs::remove_dir_all(&local).ok();
+    }
+
+    #[test]
+    fn only_the_last_exported_file_can_be_opened() {
+        let dir = temp_test_dir("export-open");
+        let exported = dir.join("notes.html");
+        let other = dir.join("other.html");
+
+        assert!(ensure_openable_export(&exported, None).is_err(), "没有导出记录时不得打开");
+        assert!(
+            ensure_openable_export(&exported, Some(&other)).is_err(),
+            "只能打开最近导出的那个文件"
+        );
+        fs::write(&exported, "<html></html>").unwrap();
+        assert!(ensure_openable_export(&exported, Some(&exported)).is_ok());
+
+        let executable = dir.join("tool.exe");
+        fs::write(&executable, "MZ").unwrap();
+        assert!(
+            ensure_openable_export(&executable, Some(&executable)).is_err(),
+            "非导出格式不得打开"
+        );
         fs::remove_dir_all(&dir).ok();
     }
 }

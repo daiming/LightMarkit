@@ -47,9 +47,13 @@ vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn().mockResolvedValue(vi.fn()),
 }))
 
-vi.mock('./utils/fileApi', () => ({
+vi.mock('./utils/fileApi', async (importOriginal) => ({
+  // 错误码判断与文案翻译是纯函数，保留真实实现；IPC 封装替换为 mock
+  ...(await importOriginal<typeof import('./utils/fileApi')>()),
   fileRead: vi.fn(),
   fileWrite: vi.fn(),
+  fileNeedsReload: vi.fn().mockResolvedValue(false),
+  releaseFile: vi.fn().mockResolvedValue(undefined),
   getCurrentFile: vi.fn().mockResolvedValue(null),
   markFrontendReady: vi.fn().mockResolvedValue(undefined),
   setCurrentFile: vi.fn(),
@@ -582,7 +586,7 @@ describe('App', () => {
     })
   })
 
-  it('应该调用 Tauri 窗口控制 API', () => {
+  it('应该调用 Tauri 窗口控制 API', async () => {
     render(<App />)
 
     fireEvent.click(screen.getByRole('button', { name: '最小化' }))
@@ -591,8 +595,11 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: '最大化' }))
     expect(mockWindow.toggleMaximize).toHaveBeenCalledTimes(1)
 
+    // 关闭前会先把各标签页未落盘的内容保存完，再销毁窗口
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-    expect(mockWindow.destroy).toHaveBeenCalledTimes(1)
+    await waitFor(() => {
+      expect(mockWindow.destroy).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('应该展开文件菜单显示文件操作', () => {

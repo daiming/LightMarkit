@@ -19,9 +19,13 @@ vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn().mockResolvedValue(vi.fn()),
 }))
 
-vi.mock('./utils/fileApi', () => ({
+vi.mock('./utils/fileApi', async (importOriginal) => ({
+  // 错误码判断与文案翻译是纯函数，保留真实实现；IPC 封装替换为 mock
+  ...(await importOriginal<typeof import('./utils/fileApi')>()),
   fileRead: vi.fn(),
   fileWrite: vi.fn(),
+  fileNeedsReload: vi.fn().mockResolvedValue(false),
+  releaseFile: vi.fn().mockResolvedValue(undefined),
   getCurrentFile: vi.fn(),
   markFrontendReady: vi.fn().mockResolvedValue(undefined),
   setCurrentFile: vi.fn(),
@@ -92,7 +96,8 @@ describe('App window close behavior', () => {
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
 
     await waitFor(() => {
-      expect(fileWrite).toHaveBeenCalledWith(currentPath, expect.any(String))
+      // 第三个参数是版本校验的基准：该标签页上一次与磁盘同步的内容
+      expect(fileWrite).toHaveBeenCalledWith(currentPath, expect.any(String), '# Draft')
       expect(mockWindow.destroy).toHaveBeenCalledTimes(1)
     })
     expect(vi.mocked(fileWrite).mock.calls[0][1]).not.toBe('# Draft')
