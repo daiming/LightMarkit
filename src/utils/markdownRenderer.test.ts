@@ -188,6 +188,211 @@ describe('markdownRenderer', () => {
     expect(item?.textContent).toMatch(/^\s*先看 重点 再做 代码\s*$/)
   })
 
+  describe('渲染兼容包', () => {
+    /** 渲染并解析为 DOM 的便捷封装 */
+    const render = (content: string, options?: Parameters<typeof renderMarkdownToHtml>[1]) => {
+      const wrapper = document.createElement('div')
+      wrapper.innerHTML = renderMarkdownToHtml(content, options)
+      return wrapper
+    }
+
+    describe('front matter 属性块', () => {
+      it('文档开头的 front matter 应渲染为折叠的属性表，而不是二级标题', () => {
+        const wrapper = render('---\ntitle: 发布说明\ndate: 2026-11-29\n---\n\n# 正文标题\n')
+        const details = wrapper.querySelector('details.front-matter')
+
+        expect(details).not.toBeNull()
+        expect(details?.querySelector('.front-matter-summary')).toHaveTextContent('文档属性（2 项）')
+        expect(details?.querySelector('th')).toHaveTextContent('title')
+        expect(details?.querySelector('td')).toHaveTextContent('发布说明')
+        // 正文照常渲染，front matter 不得变成标题
+        expect(wrapper.querySelectorAll('h1')).toHaveLength(1)
+        expect(wrapper.querySelectorAll('h2')).toHaveLength(0)
+      })
+
+      it('没有结束行的 --- 不是 front matter，按普通内容渲染', () => {
+        const wrapper = render('---\ntitle: 未闭合\n\n# 正文\n')
+        expect(wrapper.querySelector('details.front-matter')).toBeNull()
+        expect(wrapper.querySelector('hr')).not.toBeNull()
+      })
+
+      it('正文中间的 --- 仍按水平线渲染', () => {
+        const wrapper = render('# 标题\n\n---\n\n段落')
+        expect(wrapper.querySelector('details.front-matter')).toBeNull()
+        expect(wrapper.querySelector('hr')).not.toBeNull()
+      })
+
+      it('键值行不符合 key: value 形态时整块放入代码框保底', () => {
+        const wrapper = render('---\n只是一行普通文本\n---\n\n正文\n')
+        const details = wrapper.querySelector('details.front-matter')
+
+        expect(details).not.toBeNull()
+        expect(details?.querySelector('.front-matter-raw code')).toHaveTextContent('只是一行普通文本')
+        expect(details?.querySelector('table')).toBeNull()
+      })
+
+      it('front matter 内容必须转义，不得注入 HTML', () => {
+        const wrapper = render('---\ntitle: <img src=x onerror=alert(1)>\n---\n\n正文\n')
+
+        expect(wrapper.querySelector('img')).toBeNull()
+        expect(wrapper.querySelector('td')?.textContent).toContain('<img src=x onerror=alert(1)>')
+      })
+    })
+
+    describe('==高亮==', () => {
+      it('应渲染为 mark 元素', () => {
+        const wrapper = render('这段是==重点内容==，其余普通。')
+        const mark = wrapper.querySelector('mark')
+
+        expect(mark).not.toBeNull()
+        expect(mark).toHaveTextContent('重点内容')
+      })
+
+      it('高亮内可嵌套行内格式', () => {
+        const wrapper = render('==**加粗**与`代码`==')
+        const mark = wrapper.querySelector('mark')
+
+        expect(mark?.querySelector('strong')).toHaveTextContent('加粗')
+        expect(mark?.querySelector('code')).toHaveTextContent('代码')
+      })
+
+      it('比较语义的 a == b == c 不当作高亮', () => {
+        const wrapper = render('判断 a == b == c 的结果')
+        expect(wrapper.querySelector('mark')).toBeNull()
+        expect(wrapper.textContent).toContain('a == b == c')
+      })
+
+      it('未闭合的 == 按普通文本显示', () => {
+        const wrapper = render('这里有 == 一个未闭合的高亮')
+        expect(wrapper.querySelector('mark')).toBeNull()
+      })
+    })
+
+    describe('提示块', () => {
+      const cases = [
+        ['[!NOTE]', '说明', 'callout-note'],
+        ['[!TIP]', '提示', 'callout-tip'],
+        ['[!IMPORTANT]', '重要', 'callout-important'],
+        ['[!WARNING]', '警告', 'callout-warning'],
+        ['[!CAUTION]', '注意', 'callout-caution'],
+      ] as const
+
+      it.each(cases)('%s 渲染为带标题的提示框', (marker, label, className) => {
+        const wrapper = render(`> ${marker}\n> 这是提示内容`)
+        const callout = wrapper.querySelector(`.${className}`)
+
+        expect(callout).not.toBeNull()
+        expect(callout?.querySelector('.callout-title')).toHaveTextContent(label)
+        expect(callout?.textContent).toContain('这是提示内容')
+        expect(wrapper.querySelector('blockquote')).toBeNull()
+      })
+
+      it('标记行之后的正文从下一行开始，顶部不得多出空行', () => {
+        const wrapper = render('> [!NOTE]\n> 第一行正文\n> 第二行正文')
+        const title = wrapper.querySelector('.callout-title')
+
+        expect(title?.nextElementSibling?.textContent).not.toMatch(/^\s/)
+      })
+
+      it('未知类型的 [!FOO] 保持普通引用块并显示原文', () => {
+        const wrapper = render('> [!FOO]\n> 内容')
+
+        expect(wrapper.querySelector('.callout')).toBeNull()
+        expect(wrapper.querySelector('blockquote')).not.toBeNull()
+        expect(wrapper.querySelector('blockquote')?.textContent).toContain('[!FOO]')
+      })
+
+      it('普通引用块不受影响', () => {
+        const wrapper = render('> 普通引用')
+
+        expect(wrapper.querySelector('blockquote')).not.toBeNull()
+        expect(wrapper.querySelector('.callout')).toBeNull()
+      })
+    })
+
+    describe('行内 HTML 白名单', () => {
+      it('白名单标签应正常渲染', () => {
+        const wrapper = render(
+          '快捷键<kbd>Ctrl</kbd><kbd>S</kbd>、化学式 H<sub>2</sub>O、上标 x<sup>2</sup>、<mark>标记</mark>与<u>下划线</u><br>换行后<del>删除</del><ins>新增</ins><abbr title="World Wide Web">WWW</abbr>'
+        )
+
+        expect(wrapper.querySelectorAll('kbd')).toHaveLength(2)
+        expect(wrapper.querySelector('sub')).toHaveTextContent('2')
+        expect(wrapper.querySelector('sup')).toHaveTextContent('2')
+        expect(wrapper.querySelector('mark')).toHaveTextContent('标记')
+        expect(wrapper.querySelector('u')).toHaveTextContent('下划线')
+        expect(wrapper.querySelector('br')).not.toBeNull()
+        expect(wrapper.querySelector('del')).toHaveTextContent('删除')
+        expect(wrapper.querySelector('ins')).toHaveTextContent('新增')
+        expect(wrapper.querySelector('abbr')).toHaveAttribute('title', 'World Wide Web')
+      })
+
+      it('带非 title 属性的标签整体按纯文本转义', () => {
+        const wrapper = render('<mark class="x">内容</mark><u onclick="evil()">点我</u>')
+
+        expect(wrapper.querySelector('mark')).toBeNull()
+        expect(wrapper.querySelector('u')).toBeNull()
+        // typographer 会把直引号转成弯引号，这里只断言标签与属性名的原始形态保留为文本
+        expect(wrapper.textContent).toContain('<mark class=')
+        expect(wrapper.textContent).toContain('<u onclick=')
+      })
+
+      it('script 与 iframe 等危险标签不得进入渲染产物', () => {
+        const html = renderMarkdownToHtml(
+          '<script>alert(1)</script><iframe src="https://example.invalid"></iframe>'
+        )
+        const wrapper = document.createElement('div')
+        wrapper.innerHTML = html
+
+        expect(wrapper.querySelector('script')).toBeNull()
+        expect(wrapper.querySelector('iframe')).toBeNull()
+        expect(html).toContain('&lt;script&gt;')
+      })
+
+      it('title 属性值必须转义', () => {
+        const wrapper = render('<abbr title="&quot;><script>alert(1)</script>">X</abbr>')
+
+        expect(wrapper.querySelector('script')).toBeNull()
+        const abbr = wrapper.querySelector('abbr')
+        // 引号被转义后属性值保持单一字符串，不会截断标签或注入新标签
+        expect(abbr).not.toBeNull()
+      })
+
+      it('白名单结束标签正常渲染，未知结束标签转义', () => {
+        const wrapper = render('<kbd>Ctrl</kbd></div>')
+
+        expect(wrapper.querySelector('kbd')).not.toBeNull()
+        expect(wrapper.querySelector('div')).toBeNull()
+        expect(wrapper.textContent).toContain('</div>')
+      })
+    })
+
+    describe('软换行开关', () => {
+      const content = '第一行\n第二行'
+
+      it('默认（break）把段落内单换行渲染为 <br>', () => {
+        const wrapper = render(content)
+        expect(wrapper.querySelector('p > br')).not.toBeNull()
+      })
+
+      it("softBreak: 'ignore' 时单换行不产生 <br>", () => {
+        const wrapper = render(content, { softBreak: 'ignore' })
+        expect(wrapper.querySelector('br')).toBeNull()
+        expect(wrapper.querySelector('p')).toHaveTextContent('第一行 第二行')
+      })
+
+      it('两种模式各自命中缓存且互不串扰', () => {
+        const first = render(content)
+        const second = render(content, { softBreak: 'ignore' })
+        const again = render(content)
+
+        expect(first.querySelector('br')).not.toBeNull()
+        expect(second.querySelector('br')).toBeNull()
+        expect(again.querySelector('br')).not.toBeNull()
+      })
+    })
+  })
+
   it('应该把 Markdown 本地图片替换为 data URL', async () => {
     vi.mocked(readImageAsDataUrl).mockResolvedValue('data:image/png;base64,abc')
     const wrapper = document.createElement('div')

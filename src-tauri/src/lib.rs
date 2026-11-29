@@ -1449,6 +1449,84 @@ blockquote {
 }
 blockquote > :first-child { margin-top: 0; }
 blockquote > :last-child { margin-bottom: 0; }
+mark {
+    padding: 0 2px;
+    color: inherit;
+    background-color: #fff3c4;
+}
+/* front matter 属性块：与预览一致，折叠的摘要 + 紧凑表格 */
+details.front-matter {
+    margin: 0 0 1.5em;
+    overflow: hidden;
+    border: 1px solid #e0e4ec;
+    border-radius: 6px;
+    background-color: #f8f9fc;
+    page-break-inside: avoid;
+}
+.front-matter-summary {
+    padding: 7px 14px;
+    color: #5f6b7c;
+    font-size: 13px;
+    font-weight: 500;
+}
+.front-matter-table {
+    width: 100%;
+    margin: 0;
+    border-collapse: collapse;
+}
+.front-matter-table th, .front-matter-table td {
+    padding: 5px 14px;
+    border-top: 1px solid #e8ecf3;
+    font-size: 13px;
+    text-align: left;
+    vertical-align: top;
+}
+.front-matter-table th {
+    width: 1%;
+    color: #5f6b7c;
+    font-weight: 500;
+    white-space: nowrap;
+}
+.front-matter-table td {
+    color: #333333;
+    overflow-wrap: anywhere;
+}
+.front-matter-raw {
+    margin: 0;
+    padding: 8px 14px;
+    border-top: 1px solid #e8ecf3;
+    overflow-x: auto;
+}
+.front-matter-raw code {
+    padding: 0;
+    border: 0;
+    background: none;
+    font-size: 12.5px;
+}
+/* 提示块（> [!NOTE] 等）：与预览一致的彩色左边线 + 浅底 */
+.callout {
+    margin: 0 0 1em;
+    padding: 10px 14px 8px;
+    border-left: 4px solid #7f56d9;
+    border-radius: 4px;
+    background-color: #f8f9fe;
+    page-break-inside: avoid;
+}
+.callout .callout-title {
+    margin: 0 0 4px;
+    font-weight: 600;
+}
+.callout > :last-child { margin-bottom: 0; }
+.callout-note { border-left-color: #2f6feb; background-color: #f0f5ff; }
+.callout-note .callout-title { color: #1c5bd9; }
+.callout-tip { border-left-color: #149a64; background-color: #ecfaf3; }
+.callout-tip .callout-title { color: #0e7a4d; }
+.callout-important { border-left-color: #7f56d9; background-color: #f8f5fe; }
+.callout-important .callout-title { color: #6a3fc0; }
+.callout-warning { border-left-color: #d9860a; background-color: #fff8ec; }
+.callout-warning .callout-title { color: #9a5d00; }
+.callout-caution { border-left-color: #d93843; background-color: #fef1f2; }
+.callout-caution .callout-title { color: #b3232e; }
 hr {
     height: 1px;
     padding: 0;

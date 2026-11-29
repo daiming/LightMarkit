@@ -8,6 +8,12 @@ import { readImageAsDataUrl } from './imageApi'
 
 interface MarkdownRenderOptions {
   currentFile?: string | null
+  /**
+   * 段落内单个换行的处理方式：
+   * - 'break'（默认）：渲染为 <br>，所见即所得；
+   * - 'ignore'：按标准 Markdown 处理，段落内单换行显示为空格，需要空行才是新段落。
+   */
+  softBreak?: 'break' | 'ignore'
 }
 
 interface MarkdownRenderEnv {
@@ -481,6 +487,307 @@ md.renderer.rules.math_block = (tokens, idx) => {
 }
 md.renderer.rules.math_inline = (tokens, idx) => renderMathHtml(tokens[idx].content, false)
 
+// ===================== 渲染兼容包 =====================
+// 目标：让常见于真实文档（GitHub / Typora / Obsidian）的写法在预览中有合理呈现。
+// 安全边界与整体渲染器一致：不开启 html:true；一切动态内容都先转义或由白名单重建。
+
+/** front matter 结束行（GitHub 同时接受 --- 与 ...） */
+const FRONT_MATTER_CLOSE_PATTERN = /^(?:---|\.\.\.)\s*$/
+/** 行内 HTML 白名单：只放行无副作用的排版标签，其余一律按纯文本转义显示 */
+const INLINE_HTML_WHITELIST = new Set(['br', 'sub', 'sup', 'kbd', 'mark', 'u', 'ins', 'del', 'abbr'])
+/** 提示块类型与中文标题（GitHub 语法 > [!NOTE]，共五种） */
+const CALLOUT_LABELS: Record<string, string> = {
+  note: '说明',
+  tip: '提示',
+  important: '重要',
+  warning: '警告',
+  caution: '注意',
+}
+
+/**
+ * front matter（YAML 属性块）：文档开头的 `---` 围栏渲染为可折叠的属性表。
+ *
+ * 语法与 GitHub 一致：必须是文档第一行，且存在成对的结束行；不满足时整体返回 false，
+ * 交给后续规则按普通 Markdown 处理（例如首行的水平线）。内容不做 YAML 解析，
+ * 仅按 `key: value` 拆行展示，展示失败时原样放入代码块——预览器不是解析器，
+ * 保证任何输入都以安全、可读的方式呈现即可。
+ */
+md.block.ruler.before('blockquote', 'front_matter', (state, startLine, endLine, silent) => {
+  // 只认文档开头（第一行），正文中间的 `---` 仍按水平线渲染
+  if (startLine !== 0) return false
+  const firstStart = state.bMarks[0] + state.tShift[0]
+  const firstEnd = state.eMarks[0]
+  if (state.src.slice(firstStart, firstEnd).trim() !== '---') return false
+
+  let closeLine = 1
+  while (closeLine < endLine) {
+    const lineStart = state.bMarks[closeLine] + state.tShift[closeLine]
+    const lineEnd = state.eMarks[closeLine]
+    if (FRONT_MATTER_CLOSE_PATTERN.test(state.src.slice(lineStart, lineEnd).trim())) {
+      break
+    }
+    closeLine += 1
+  }
+
+  // 没有结束行：不是 front matter，按普通内容渲染
+  if (closeLine >= endLine) return false
+  if (silent) return true
+
+  const token = state.push('front_matter', 'details', 0)
+  token.block = true
+  token.map = [0, closeLine + 1]
+  token.content = state.getLines(1, closeLine, state.blkIndent, true).replace(/\n+$/, '')
+  token.attrSet('data-source-line', '1')
+  state.line = closeLine + 1
+  return true
+})
+
+md.renderer.rules.front_matter = (tokens, idx) => {
+  const token = tokens[idx]
+  const sourceLine = token.attrGet('data-source-line')
+  const sourceAttr = sourceLine ? ` data-source-line="${sourceLine}"` : ''
+  const escapeHtml = md.utils.escapeHtml
+  const lines = token.content.split('\n').filter((line) => line.trim().length > 0)
+  const entries: Array<{ key: string; value: string }> = []
+
+  for (const line of lines) {
+    const match = line.match(/^([^:]+):\s*(.*)$/)
+    if (!match) {
+      entries.length = 0
+      break
+    }
+    entries.push({ key: match[1].trim(), value: match[2].trim() })
+  }
+
+  // 全部行都能按 key: value 拆开时渲染属性表，否则整块放进代码框保底
+  const body =
+    entries.length > 0
+      ? `<table class="front-matter-table"><tbody>${entries
+          .map(
+            (entry) =>
+              `<tr><th scope="row">${escapeHtml(entry.key)}</th><td>${escapeHtml(entry.value)}</td></tr>`
+          )
+          .join('')}</tbody></table>`
+      : `<pre class="front-matter-raw"><code>${escapeHtml(token.content)}</code></pre>`
+  const title = entries.length > 0 ? `文档属性（${entries.length} 项）` : '文档属性'
+
+  return `<details class="front-matter"${sourceAttr}><summary class="front-matter-summary">${title}</summary>${body}</details>\n`
+}
+
+/**
+ * `==高亮==`：渲染为 <mark>。语法参考 Typora / Obsidian / marko 插件。
+ * 与其它行内规则一样不跨行；内层内容继续走完整的行内解析（可嵌套粗体、链接等）。
+ */
+md.inline.ruler.before('emphasis', 'highlight', (state, silent) => {
+  const start = state.pos
+  const max = state.posMax
+  // 需要连续两个 '='（0x3d），单个 '=' 是普通文本
+  if (state.src.charCodeAt(start) !== 0x3d || state.src.charCodeAt(start + 1) !== 0x3d) {
+    return false
+  }
+
+  let end = start + 2
+  while (end + 1 < max) {
+    if (state.src.charCodeAt(end) === 0x0a) return false
+    if (
+      state.src.charCodeAt(end) === 0x3d &&
+      state.src.charCodeAt(end + 1) === 0x3d &&
+      state.src.charCodeAt(end - 1) !== 0x5c
+    ) {
+      break
+    }
+    end += 1
+  }
+
+  // 未在行内找到闭合的 ==：按普通文本处理
+  if (end + 1 >= max) return false
+
+  const content = state.src.slice(start + 2, end)
+  // 内容为空或首尾带空白（如 a == b == c 的比较语义）时不当作高亮
+  if (!content.trim() || /^\s|\s$/.test(content)) return false
+  if (silent) return true
+
+  const openToken = state.push('mark_open', 'mark', 1)
+  openToken.markup = '=='
+  const previousPosMax = state.posMax
+  state.pos = start + 2
+  state.posMax = end
+  state.md.inline.tokenize(state)
+  state.pos = end + 2
+  state.posMax = previousPosMax
+  const closeToken = state.push('mark_close', 'mark', -1)
+  closeToken.markup = '=='
+  return true
+})
+
+/**
+ * 提示块：`> [!NOTE]` 等五种 GitHub 写法渲染为带中文标题的提示框。
+ *
+ * 在 core 阶段后处理：找到「块引用的第一个块是段落，且段落首行是 [!TYPE]」的组合，
+ * 改写 blockquote_open / blockquote_close 的属性供渲染器分流，并从段落里剥掉标记行。
+ * 不在五种之内的 `[!FOO]` 不做任何改写，按普通引用块显示原文本。
+ */
+md.core.ruler.push('callouts', (state) => {
+  const tokens = state.tokens
+
+  for (let index = 0; index < tokens.length; index += 1) {
+    if (tokens[index].type !== 'blockquote_open') continue
+    if (tokens[index + 1]?.type !== 'paragraph_open' || tokens[index + 2]?.type !== 'inline') {
+      continue
+    }
+
+    const inline = tokens[index + 2]
+    const match = inline.content.match(/^\[!(note|tip|important|warning|caution)\][ \t]*/i)
+    if (!match) continue
+
+    const type = match[1].toLowerCase()
+
+    // 段落的声明内容与 children 同步剥掉标记行；标记行剥离后若只剩一个软换行，一并移除，
+    // 避免提示框正文顶端多出一个空行
+    inline.content = inline.content.slice(match[0].length)
+    const firstChild = inline.children?.[0]
+    if (firstChild && firstChild.type === 'text') {
+      const childMatch = firstChild.content.match(/^\[!(?:note|tip|important|warning|caution)\][ \t]*/i)
+      if (childMatch) {
+        firstChild.content = firstChild.content.slice(childMatch[0].length)
+        if (!firstChild.content && inline.children?.[1]?.type === 'softbreak') {
+          inline.children.splice(0, 2)
+        }
+      }
+    }
+
+    // 成对改写：blockquote_close 需要知道自己对应哪种提示框才能输出 </div>
+    tokens[index].attrSet('data-callout', type)
+    let depth = 0
+    for (let scan = index; scan < tokens.length; scan += 1) {
+      if (tokens[scan].type === 'blockquote_open') depth += 1
+      if (tokens[scan].type === 'blockquote_close') {
+        depth -= 1
+        if (depth === 0) {
+          tokens[scan].attrSet('data-callout-close', type)
+          break
+        }
+      }
+    }
+  }
+})
+
+const defaultBlockquoteOpenRenderer = md.renderer.rules.blockquote_open
+md.renderer.rules.blockquote_open = (tokens, idx, options, env, self) => {
+  const type = tokens[idx].attrGet('data-callout')
+
+  if (!type) {
+    return defaultBlockquoteOpenRenderer
+      ? defaultBlockquoteOpenRenderer(tokens, idx, options, env, self)
+      : self.renderToken(tokens, idx, options)
+  }
+
+  const label = CALLOUT_LABELS[type] ?? type
+  return `<div class="callout callout-${type}" data-callout="${type}">\n<p class="callout-title">${label}</p>\n`
+}
+
+const defaultBlockquoteCloseRenderer = md.renderer.rules.blockquote_close
+md.renderer.rules.blockquote_close = (tokens, idx, options, env, self) => {
+  if (tokens[idx].attrGet('data-callout-close')) {
+    return '</div>\n'
+  }
+
+  return defaultBlockquoteCloseRenderer
+    ? defaultBlockquoteCloseRenderer(tokens, idx, options, env, self)
+    : self.renderToken(tokens, idx, options)
+}
+
+/**
+ * 行内 HTML 白名单。
+ *
+ * 预览保持 html:false（任意 HTML 都转义为纯文本），本规则在此基础上放行一小批
+ * 无副作用的排版标签：<br> <sub> <sup> <kbd> <mark> <u> <ins> <del> <abbr>。
+ * 约束：
+ * - 结束标签只接受 `</tag>`（可带尾随空白）；
+ * - 开始标签只接受无属性、`title="…"` 属性与自闭合写法；出现任何其它属性
+ *   （class、事件、style 等）整体拒绝，继续按纯文本转义显示；
+ * - 输出的 HTML 由固定标签名 + 转义后的 title 拼接，不存在注入路径；
+ *   title 的引号值中不允许出现换行（行内规则本身不跨行）。
+ */
+md.inline.ruler.before('html_inline', 'safe_inline_html', (state, silent) => {
+  const { pos, posMax, src } = state
+  if (src.charCodeAt(pos) !== 0x3c /* < */) return false
+
+  let cursor = pos + 1
+  let isClosingTag = false
+  if (src.charCodeAt(cursor) === 0x2f /* / */) {
+    isClosingTag = true
+    cursor += 1
+  }
+
+  const nameStart = cursor
+  while (cursor < posMax && /[a-zA-Z0-9]/.test(src.charAt(cursor))) cursor += 1
+  const tagName = src.slice(nameStart, cursor).toLowerCase()
+  if (!INLINE_HTML_WHITELIST.has(tagName)) return false
+
+  if (isClosingTag) {
+    let end = cursor
+    while (end < posMax && /\s/.test(src.charAt(end))) end += 1
+    if (src.charCodeAt(end) !== 0x3e /* > */) return false
+    if (!silent) {
+      const token = state.push('html_inline', '', 0)
+      token.content = `</${tagName}>`
+    }
+    state.pos = end + 1
+    return true
+  }
+
+  /** 逐属性扫描：只放行 title="…"；任何其它写法（无引号、未知属性）都返回 false */
+  let titleValue: string | null = null
+  let selfClosing = false
+  let scan = cursor
+  while (scan < posMax) {
+    while (scan < posMax && /\s/.test(src.charAt(scan))) scan += 1
+    if (src.charCodeAt(scan) === 0x3e /* > */) {
+      scan += 1
+      break
+    }
+    if (src.charCodeAt(scan) === 0x2f /* / */ && src.charCodeAt(scan + 1) === 0x3e) {
+      selfClosing = true
+      scan += 2
+      break
+    }
+
+    const attrNameStart = scan
+    while (scan < posMax && /[a-zA-Z-]/.test(src.charAt(scan))) scan += 1
+    const attrName = src.slice(attrNameStart, scan).toLowerCase()
+    if (!attrName) return false
+    while (scan < posMax && /\s/.test(src.charAt(scan))) scan += 1
+    if (src.charCodeAt(scan) !== 0x3d /* = */) return false
+    scan += 1
+    while (scan < posMax && /\s/.test(src.charAt(scan))) scan += 1
+    const quote = src.charAt(scan)
+    if (quote !== '"' && quote !== "'") return false
+    scan += 1
+    const valueStart = scan
+    while (scan < posMax && src.charAt(scan) !== quote) scan += 1
+    if (scan >= posMax) return false
+    const value = src.slice(valueStart, scan)
+    scan += 1
+
+    if (attrName === 'title') {
+      titleValue = value
+    } else {
+      return false
+    }
+  }
+
+  if (scan > posMax) return false
+  if (!silent) {
+    const token = state.push('html_inline', '', 0)
+    const titleAttr =
+      titleValue !== null ? ` title="${md.utils.escapeHtml(titleValue)}"` : ''
+    token.content = `<${tagName}${titleAttr}${selfClosing ? ' />' : '>'}`
+  }
+  state.pos = scan
+  return true
+})
+
 const defaultValidateLink = md.validateLink.bind(md)
 md.validateLink = (url) => {
   return url.toLowerCase().startsWith('file:') || defaultValidateLink(url)
@@ -575,7 +882,9 @@ export function clearMarkdownRenderCache(): void {
 }
 
 export function renderMarkdownToHtml(content: string, options: MarkdownRenderOptions = {}): string {
-  const key = `${options.currentFile ?? ''}\u0000${content}`
+  const softBreak = options.softBreak ?? 'break'
+  // 缓存键必须包含影响渲染结果的全部选项，否则切换选项后会命中旧缓存
+  const key = `${options.currentFile ?? ''}\u0000${softBreak}\u0000${content}`
   const cached = renderCache.get(key)
 
   if (cached !== undefined) {
@@ -585,6 +894,8 @@ export function renderMarkdownToHtml(content: string, options: MarkdownRenderOpt
     return cached
   }
 
+  // md 是模块级单例：按本次调用的选项设置软换行行为（单线程下顺序执行互不干扰）
+  md.set({ breaks: softBreak === 'break' })
   const html = md.render(content, { currentFile: options.currentFile })
   renderCache.set(key, html)
 

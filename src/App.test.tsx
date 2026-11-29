@@ -266,6 +266,7 @@ describe('App', () => {
       expect(stored.typography).toEqual({
         fontFamily: 'serif',
         fontSize: 20,
+        paragraphBreak: 'break',
       })
     })
 

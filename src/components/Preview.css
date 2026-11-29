@@ -473,6 +473,144 @@
   border-left: 4px solid #7f56d9;
 }
 
+/*
+ * ==高亮==：与 <mark> 语义一致，用暖黄底衬出重点。
+ * color 保持继承，避免高亮文字被错误染色。
+ */
+.preview-container mark {
+  padding: 0 2px;
+  background-color: #fff3c4;
+  color: inherit;
+}
+
+/*
+ * front matter 属性块：默认折叠为一行摘要，展开后以紧凑表格展示。
+ * 位于文档顶部，样式上比正文元素更"轻"，不与首个标题争夺注意力。
+ */
+.preview-container details.front-matter {
+  margin: 0 0 1.5em;
+  overflow: hidden;
+  border: 1px solid #e0e4ec;
+  border-radius: 6px;
+  background-color: #f8f9fc;
+}
+
+.preview-container .front-matter-summary {
+  padding: 7px 14px;
+  color: #5f6b7c;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+}
+
+.preview-container .front-matter-table {
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+}
+
+.preview-container .front-matter-table th,
+.preview-container .front-matter-table td {
+  padding: 5px 14px;
+  border-top: 1px solid #e8ecf3;
+  font-size: 13px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.preview-container .front-matter-table th {
+  width: 1%;
+  color: #5f6b7c;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.preview-container .front-matter-table td {
+  color: #333333;
+  overflow-wrap: anywhere;
+}
+
+.preview-container .front-matter-raw {
+  margin: 0;
+  padding: 8px 14px;
+  border-top: 1px solid #e8ecf3;
+  overflow-x: auto;
+}
+
+.preview-container .front-matter-raw code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 12.5px;
+}
+
+/*
+ * 提示块（> [!NOTE] 等）：GitHub 风格的彩色左边线 + 浅底，
+ * 标题固定中文（说明 / 提示 / 重要 / 警告 / 注意），正文缩进于标题之下。
+ */
+.preview-container .callout {
+  margin: 0 0 1em;
+  padding: 10px 14px 8px;
+  border-left: 4px solid #7f56d9;
+  border-radius: 4px;
+  background-color: #f8f9fe;
+}
+
+.preview-container .callout .callout-title {
+  margin: 0 0 4px;
+  font-weight: 600;
+}
+
+.preview-container .callout > :last-child {
+  margin-bottom: 0;
+}
+
+.preview-container .callout-note {
+  border-left-color: #2f6feb;
+  background-color: #f0f5ff;
+}
+
+.preview-container .callout-note .callout-title {
+  color: #1c5bd9;
+}
+
+.preview-container .callout-tip {
+  border-left-color: #149a64;
+  background-color: #ecfaf3;
+}
+
+.preview-container .callout-tip .callout-title {
+  color: #0e7a4d;
+}
+
+.preview-container .callout-important {
+  border-left-color: #7f56d9;
+  background-color: #f8f5fe;
+}
+
+.preview-container .callout-important .callout-title {
+  color: #6a3fc0;
+}
+
+.preview-container .callout-warning {
+  border-left-color: #d9860a;
+  background-color: #fff8ec;
+}
+
+.preview-container .callout-warning .callout-title {
+  color: #9a5d00;
+}
+
+.preview-container .callout-caution {
+  border-left-color: #d93843;
+  background-color: #fef1f2;
+}
+
+.preview-container .callout-caution .callout-title {
+  color: #b3232e;
+}
+
 .preview-container blockquote > :first-child {
   margin-top: 0;
 }

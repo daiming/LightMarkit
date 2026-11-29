@@ -13,6 +13,8 @@ import './Preview.css'
 interface PreviewProps {
   content: string
   currentFile?: string | null
+  /** 段落内单个换行的渲染方式；默认显示为换行，设置页可切换为标准 Markdown 行为 */
+  softBreak?: 'break' | 'ignore'
   className?: string
 }
 
@@ -27,15 +29,20 @@ const CODE_LANGUAGE_LABELS: Record<string, string> = {
   bash: 'SH',
 }
 
-export function Preview({ content, currentFile = null, className = '' }: PreviewProps) {
+export function Preview({
+  content,
+  currentFile = null,
+  softBreak = 'break',
+  className = '',
+}: PreviewProps) {
   const previewRef = useRef<HTMLDivElement>(null)
   const previewContentRef = useRef<HTMLDivElement>(null)
   const collapsedCodeBlocksRef = useRef<Map<string, Set<string>>>(new Map())
   // 双击 Mermaid 图表后打开的全窗口查看器所对应的 SVG 节点；null 表示查看器关闭
   const [viewingDiagram, setViewingDiagram] = useState<SVGSVGElement | null>(null)
   const renderedHtml = useMemo(
-    () => renderMarkdownToHtml(content, { currentFile }),
-    [content, currentFile]
+    () => renderMarkdownToHtml(content, { currentFile, softBreak }),
+    [content, currentFile, softBreak]
   )
 
   /**

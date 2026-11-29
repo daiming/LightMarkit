@@ -153,11 +153,14 @@ function createEditorTab(overrides: Partial<EditorTab> = {}): EditorTab {
 interface TypographyPreferences {
   fontFamily: ContentFontFamily
   fontSize: number
+  /** 段落内单个换行的渲染方式：'break' 显示为换行（默认）；'ignore' 按标准 Markdown 忽略 */
+  paragraphBreak: 'break' | 'ignore'
 }
 
 const DEFAULT_TYPOGRAPHY_PREFERENCES: TypographyPreferences = {
   fontFamily: 'system',
   fontSize: 16,
+  paragraphBreak: 'break',
 }
 
 const FONT_FAMILY_OPTIONS: Array<{ value: ContentFontFamily; label: string }> = [
@@ -206,6 +209,8 @@ function loadTypographyPreferences(): TypographyPreferences {
         ? storedFontFamily
         : DEFAULT_TYPOGRAPHY_PREFERENCES.fontFamily,
       fontSize: normalizeFontSize(storedFontSize, DEFAULT_TYPOGRAPHY_PREFERENCES.fontSize),
+      paragraphBreak:
+        stored?.paragraphBreak === 'ignore' ? 'ignore' : DEFAULT_TYPOGRAPHY_PREFERENCES.paragraphBreak,
     }
   } catch {
     return DEFAULT_TYPOGRAPHY_PREFERENCES
@@ -547,6 +552,38 @@ function SettingsPage({
                 <span>恢复默认：</span>
                 <kbd>{isMacOS ? '⌘0' : 'Ctrl+0'}</kbd>
               </p>
+            </div>
+            <div className="settings-card">
+              <div className="settings-card-heading">
+                <h3>段落换行</h3>
+                <p>决定预览与导出如何处理段落内的单个换行。</p>
+              </div>
+              <div className="settings-width-options" role="radiogroup" aria-label="段落换行">
+                <button
+                  type="button"
+                  className={`settings-width-card ${typography.paragraphBreak === 'break' ? 'selected' : ''}`}
+                  role="radio"
+                  aria-checked={typography.paragraphBreak === 'break'}
+                  onClick={() => onTypographyChange({ paragraphBreak: 'break' })}
+                >
+                  <span>
+                    <strong>显示为换行</strong>
+                    <small>回车即换行，适合随手记录；与大多数笔记软件一致</small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={`settings-width-card ${typography.paragraphBreak === 'ignore' ? 'selected' : ''}`}
+                  role="radio"
+                  aria-checked={typography.paragraphBreak === 'ignore'}
+                  onClick={() => onTypographyChange({ paragraphBreak: 'ignore' })}
+                >
+                  <span>
+                    <strong>按标准 Markdown</strong>
+                    <small>段落内单换行显示为空格，空行才是新段落；文档在其他平台渲染更一致</small>
+                  </span>
+                </button>
+              </div>
             </div>
           </section>
         ) : (
@@ -1832,7 +1869,10 @@ function App() {
       if (filePath) {
         setExportStatus({ state: 'exporting', format, progress: 20, phase: 'rendering' })
         // 渲染 Markdown 为 HTML
-        const htmlContent = await renderMarkdownToExportHtml(content, { currentFile })
+        const htmlContent = await renderMarkdownToExportHtml(content, {
+          currentFile,
+          softBreak: typographyPreferences.paragraphBreak,
+        })
 
         // 获取文档标题（从当前文件名或内容的第一个标题）
         let title = 'LightMarkit Document'
@@ -1854,7 +1894,7 @@ function App() {
       console.error('Failed to export HTML:', error)
       setExportStatus({ state: 'error', format, message: getErrorMessage(error) })
     }
-  }, [content, currentFile])
+  }, [content, currentFile, typographyPreferences.paragraphBreak])
 
   // 导出 PDF
   const handleExportPdf = useCallback(async () => {
@@ -1880,7 +1920,10 @@ function App() {
       if (filePath) {
         setExportStatus({ state: 'exporting', format, progress: 20, phase: 'rendering' })
         // 渲染 Markdown 为 HTML
-        const htmlContent = await renderMarkdownToExportHtml(content, { currentFile })
+        const htmlContent = await renderMarkdownToExportHtml(content, {
+          currentFile,
+          softBreak: typographyPreferences.paragraphBreak,
+        })
 
         // 获取文档标题
         let title = 'LightMarkit Document'
@@ -1902,7 +1945,7 @@ function App() {
       console.error('Failed to export PDF:', error)
       setExportStatus({ state: 'error', format, message: getErrorMessage(error) })
     }
-  }, [content, currentFile])
+  }, [content, currentFile, typographyPreferences.paragraphBreak])
 
   /**
    * 严格校验当前文档是否存在未保存修改。
@@ -3336,6 +3379,7 @@ function App() {
                             <Preview
                               content={content}
                               currentFile={currentFile}
+                              softBreak={typographyPreferences.paragraphBreak}
                               className={isEditorFullWidth ? 'full-width-preview' : ''}
                             />
                           </div>
