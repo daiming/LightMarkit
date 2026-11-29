@@ -48,6 +48,9 @@ vi.mock('@tauri-apps/api/window', () => ({
     startDragging: vi.fn(),
     onCloseRequested: vi.fn().mockResolvedValue(vi.fn()),
     onDragDropEvent: vi.fn().mockResolvedValue(vi.fn()),
+    onResized: vi.fn().mockResolvedValue(vi.fn()),
+    isFullscreen: vi.fn().mockResolvedValue(false),
+    setFullscreen: vi.fn().mockResolvedValue(undefined),
   })),
 }))
 
@@ -87,6 +90,9 @@ describe('App', () => {
     startDragging: vi.fn(),
     onCloseRequested: vi.fn().mockResolvedValue(vi.fn()),
     onDragDropEvent: vi.fn().mockResolvedValue(vi.fn()),
+    onResized: vi.fn().mockResolvedValue(vi.fn()),
+    isFullscreen: vi.fn().mockResolvedValue(false),
+    setFullscreen: vi.fn().mockResolvedValue(undefined),
   }
 
   beforeEach(() => {
@@ -1238,6 +1244,133 @@ describe('App', () => {
       await waitFor(() =>
         expect(screen.getByTestId('preview-container')).toHaveTextContent('Alpha')
       )
+    })
+  })
+
+  describe('验证修复', () => {
+    it('快速打开应能搜到子目录中的文档', async () => {
+      vi.mocked(open).mockResolvedValueOnce('C:/docs')
+      vi.mocked(scanFolder).mockResolvedValueOnce([
+        {
+          name: '技术文档',
+          path: 'C:/docs/技术文档',
+          is_dir: true,
+          children: [
+            { name: '架构说明.md', path: 'C:/docs/技术文档/架构说明.md', is_dir: false },
+          ],
+        },
+        { name: 'README.md', path: 'C:/docs/README.md', is_dir: false },
+      ])
+      render(<App />)
+
+      fireEvent.click(screen.getByRole('button', { name: '文件' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: '打开文件夹' }))
+      await waitFor(() => expect(scanFolder).toHaveBeenCalled())
+
+      fireEvent.keyDown(window, { key: 'p', ctrlKey: true })
+      const input = await screen.findByRole('textbox', { name: '筛选文件' })
+      fireEvent.change(input, { target: { value: '架构' } })
+
+      // 此前只遍历文件夹顶层，子目录里的文档搜不到（文件树里也有同名条目，故限定在浮层内断言）
+      const dialog = screen.getByRole('dialog', { name: '快速打开' })
+      expect(await within(dialog).findByText('架构说明.md')).toBeInTheDocument()
+    })
+
+    it('有待恢复的文档时首次渲染不显示欢迎页（避免先闪一下欢迎页）', async () => {
+      localStorage.setItem(
+        'lightmarkit.app-state.v1',
+        JSON.stringify({ openedFolders: [], currentFile: 'C:/docs/alpha.md' })
+      )
+      vi.mocked(getCurrentFile).mockResolvedValue(null)
+      let resolveRead: (value: string) => void = () => {}
+      vi.mocked(fileRead).mockReturnValue(
+        new Promise<string>((resolve) => {
+          resolveRead = resolve
+        })
+      )
+
+      render(<App />)
+
+      // 磁盘读取尚未返回：既不是欢迎页，也不是空白编辑器
+      expect(screen.queryByTestId('welcome-page')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('editor-container')).not.toBeInTheDocument()
+
+      resolveRead('# Alpha')
+      await waitFor(() =>
+        expect(screen.getByTestId('preview-container')).toHaveTextContent('Alpha')
+      )
+    })
+
+    it('启动恢复的文档不应进入最近打开列表', async () => {
+      localStorage.setItem(
+        'lightmarkit.app-state.v1',
+        JSON.stringify({ openedFolders: [], currentFile: 'C:/docs/alpha.md' })
+      )
+      vi.mocked(getCurrentFile).mockResolvedValue(null)
+      vi.mocked(fileRead).mockResolvedValue('# Alpha')
+
+      render(<App />)
+      await waitFor(() =>
+        expect(screen.getByTestId('preview-container')).toHaveTextContent('Alpha')
+      )
+
+      // 否则"清空最近打开"之后一重启，恢复的文档又会出现在列表里
+      await waitFor(() => {
+        const stored = JSON.parse(localStorage.getItem('lightmarkit.recent.v1') ?? '[]') as unknown[]
+        expect(stored).toEqual([])
+      })
+    })
+
+    it('F11 应切换系统全屏', async () => {
+      render(<App />)
+
+      fireEvent.keyDown(window, { key: 'F11' })
+
+      await waitFor(() => expect(mockWindow.setFullscreen).toHaveBeenCalledWith(true))
+    })
+
+    it('关闭最后一个标签页后后退与前进都不可用', async () => {
+      vi.mocked(fileRead).mockImplementation(async (filePath) =>
+        filePath === 'C:/docs/alpha.md' ? '# Alpha\n\n[下一章](beta.md)\n' : '# Beta\n\nBeta 正文'
+      )
+      render(<App />)
+
+      vi.mocked(open).mockResolvedValueOnce('C:/docs/alpha.md')
+      fireEvent.click(screen.getByRole('button', { name: '文件' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: '打开文件' }))
+      await waitFor(() => expect(screen.getByTestId('preview-container')).toHaveTextContent('Alpha'))
+
+      fireEvent.click(screen.getByRole('link', { name: '下一章' }))
+      await waitFor(() => expect(screen.getByRole('button', { name: '后退' })).toBeEnabled())
+
+      // 依次关闭两个标签页，回到空状态
+      const user = userEvent.setup()
+      await user.click(screen.getByRole('button', { name: '关闭 beta.md' }))
+      await user.click(screen.getByRole('button', { name: '关闭 alpha.md' }))
+
+      await waitFor(() => expect(screen.getByTestId('welcome-page')).toBeInTheDocument())
+      expect(screen.getByRole('button', { name: '后退' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: '前进' })).toBeDisabled()
+    })
+
+    it('清空最近打开后列表与存储都为空', async () => {
+      vi.mocked(fileRead).mockResolvedValue('# Alpha')
+      render(<App />)
+
+      vi.mocked(open).mockResolvedValueOnce('C:/docs/alpha.md')
+      fireEvent.click(screen.getByRole('button', { name: '文件' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: '打开文件' }))
+      await waitFor(() => expect(screen.getByTestId('preview-container')).toHaveTextContent('Alpha'))
+      await waitFor(() => {
+        const stored = JSON.parse(localStorage.getItem('lightmarkit.recent.v1') ?? '[]') as unknown[]
+        expect(stored).toHaveLength(1)
+      })
+
+      fireEvent.click(screen.getByRole('button', { name: '设置' }))
+      fireEvent.click(screen.getByRole('button', { name: '清空最近打开' }))
+
+      const stored = JSON.parse(localStorage.getItem('lightmarkit.recent.v1') ?? 'null')
+      expect(stored).toEqual([])
     })
   })
 })

@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { matchFiles, scoreFileMatch, type OpenableFile } from './fileMatch'
+import { collectOpenableFiles, matchFiles, scoreFileMatch, type OpenableFile } from './fileMatch'
 
 const files: OpenableFile[] = [
   { path: 'C:\\docs\\api.md', name: 'api.md', relativePath: '技术文档\\api.md' },
-  { path: 'C:\\docs\\产品笔记\\发布检查清单.md', name: '发布检查清单.md', relativePath: '产品笔记\\发布检查清单.md' },
+  {
+    path: 'C:\\docs\\产品笔记\\发布检查清单.md',
+    name: '发布检查清单.md',
+    relativePath: '产品笔记\\发布检查清单.md',
+  },
   { path: 'C:\\docs\\归档\\旧笔记.md', name: '旧笔记.md', relativePath: '归档\\旧笔记.md' },
   { path: 'C:\\docs\\README.md', name: 'README.md', relativePath: 'README.md' },
 ]
@@ -58,5 +62,51 @@ describe('matchFiles', () => {
 
   it('无匹配时返回空数组', () => {
     expect(matchFiles(files, '不存在')).toEqual([])
+  })
+})
+
+describe('collectOpenableFiles', () => {
+  it('递归收集子目录中的文件并保留相对路径', () => {
+    const files = collectOpenableFiles([
+      {
+        name: '文档',
+        path: 'C:/docs',
+        files: [
+          { name: 'README.md', path: 'C:/docs/README.md', is_dir: false },
+          {
+            name: '技术文档',
+            path: 'C:/docs/技术文档',
+            is_dir: true,
+            children: [
+              {
+                name: '架构',
+                path: 'C:/docs/技术文档/架构',
+                is_dir: true,
+                children: [
+                  { name: '说明.md', path: 'C:/docs/技术文档/架构/说明.md', is_dir: false },
+                ],
+              },
+              { name: 'API 参考.md', path: 'C:/docs/技术文档/API 参考.md', is_dir: false },
+            ],
+          },
+        ],
+      },
+    ])
+
+    expect(files.map((file) => file.name)).toEqual(['README.md', '说明.md', 'API 参考.md'])
+    expect(files[1].relativePath).toBe('技术文档/架构/说明.md')
+  })
+
+  it('同一文件被多个文件夹覆盖时按路径去重', () => {
+    const entry = { name: 'a.md', path: 'C:/docs/a.md', is_dir: false }
+    const files = collectOpenableFiles([
+      { name: 'docs', path: 'C:/docs', files: [entry] },
+      {
+        name: 'C 盘',
+        path: 'C:',
+        files: [{ name: 'docs', path: 'C:/docs', is_dir: true, children: [entry] }],
+      },
+    ])
+    expect(files).toHaveLength(1)
   })
 })

@@ -13,11 +13,12 @@ import { FileList, type FolderGroup } from './components/FileList'
 import { Outline } from './components/Outline'
 import { Welcome } from './components/Welcome'
 import { QuickOpen } from './components/QuickOpen'
-import type { OpenableFile } from './utils/fileMatch'
+import { collectOpenableFiles } from './utils/fileMatch'
 import {
   addRecentItem,
   clearRecentItems,
   loadRecentItems,
+  persistRecentItems,
   removeRecentItem,
   type RecentItem,
 } from './utils/recentStorage'
@@ -879,6 +880,9 @@ function App() {
   const [exportStatus, setExportStatus] = useState<OperationStatus>({ state: 'idle' })
   /** 最近打开（欢迎页展示；打开文件/文件夹成功时记录） */
   const [recentItems, setRecentItems] = useState<RecentItem[]>(loadRecentItems)
+  useEffect(() => {
+    persistRecentItems(recentItems)
+  }, [recentItems])
   const [openedFolders, setOpenedFolders] = useState<FolderGroup[]>(() => {
     try {
       const raw = localStorage.getItem(APP_STATE_STORAGE_KEY)
@@ -1082,6 +1086,20 @@ function App() {
   const [isSessionRestored, setIsSessionRestored] = useState(false)
   /** 启动恢复只执行一次的守卫：恢复 effect 的依赖可能变化导致 effect 重跑，恢复不能重跑 */
   const hasSessionRestoreStartedRef = useRef(false)
+  /**
+   * 挂载瞬间是否处于"即将恢复上次文档"的状态（同步读取存储判断）。
+   * 为 true 时正文区先留空：否则界面会先闪一下欢迎页、几十毫秒后再被文档替换。
+   * 存储里没有上次文档时初值即为 false，首次渲染就是最终状态（空状态即欢迎页）。
+   */
+  const [isRestorePending, setIsRestorePending] = useState(() => {
+    try {
+      const raw = localStorage.getItem(APP_STATE_STORAGE_KEY)
+      const parsed = raw ? (JSON.parse(raw) as { currentFile?: unknown }) : null
+      return typeof parsed?.currentFile === 'string' && parsed.currentFile.length > 0
+    } catch {
+      return false
+    }
+  })
 
   const exportingPhase = exportStatus.state === 'exporting' ? exportStatus.phase : null
 
@@ -1602,6 +1620,40 @@ function App() {
     return () => window.removeEventListener('resize', handleResize)
   }, [])
 
+  // 全屏状态同步：用户可能不经过本应用的按钮退出全屏（Esc、系统手势、原生菜单），
+  // 窗口尺寸变化后向系统查询一次真实状态，保证标题栏按钮的开关态准确
+  useEffect(() => {
+    let disposed = false
+    let timer: number | null = null
+    let unlisten: (() => void) | undefined
+
+    void getCurrentWindow()
+      .onResized(() => {
+        if (timer) window.clearTimeout(timer)
+        timer = window.setTimeout(() => {
+          void getCurrentWindow()
+            .isFullscreen()
+            .then((fullscreen) => {
+              if (!disposed) setIsFullscreen(fullscreen)
+            })
+            .catch(() => {})
+        }, 200)
+      })
+      .then((unsubscribe) => {
+        if (disposed) {
+          unsubscribe()
+          return
+        }
+        unlisten = unsubscribe
+      })
+
+    return () => {
+      disposed = true
+      if (timer) window.clearTimeout(timer)
+      unlisten?.()
+    }
+  }, [])
+
   // 面板实际可见性 = 用户偏好 ∧ 非专注模式 ∧ 未触发窄窗自动折叠。
   // 自动折叠是临时的：偏好原样保存，窗口拉大后面板自动恢复。
   const isFileSidebarVisible =
@@ -1738,7 +1790,8 @@ function App() {
     void getCurrentWindow().startDragging()
   }, [])
 
-  const loadFile = useCallback(async (filePath: string) => {
+  const loadFile = useCallback(
+    async (filePath: string, options: { recordRecent?: boolean } = {}) => {
     const requestId = ++fileLoadRequestRef.current
 
     // 已打开的文件：直接切换 Tab 即可，跳过整文件磁盘读取
@@ -1804,11 +1857,16 @@ function App() {
     setViewMode('preview')
     setFileError(null)
 
-    // 打开成功即记入"最近打开"（欢迎页展示）；重复打开同一路径会置顶刷新
-    setRecentItems((items) =>
-      addRecentItem(items, { type: 'file', path: filePath, name: getPathBaseName(filePath) })
-    )
-  }, [captureActiveTabPosition, refreshTabIfStale, switchToTab])
+    // 打开成功即记入"最近打开"（欢迎页展示）；重复打开同一路径会置顶刷新。
+    // 启动恢复不算一次"打开"：否则用户清空最近列表后，重启恢复的文档又会出现在里面
+    if (options.recordRecent !== false) {
+      setRecentItems((items) =>
+        addRecentItem(items, { type: 'file', path: filePath, name: getPathBaseName(filePath) })
+      )
+    }
+    },
+    [captureActiveTabPosition, refreshTabIfStale, switchToTab]
+  )
 
   // 打开文件
   const handleOpenFile = useCallback(async () => {
@@ -2155,6 +2213,8 @@ function App() {
       editorViewsRef.current.delete(tabId)
 
       if (currentTabs.length === 1) {
+        // 关闭最后一个标签页即回到空状态：导航历史里已没有可往返的文档
+        setDocNavHistory({ entries: [], index: -1 })
         const nextTab = createEditorTab()
         setTabs([nextTab])
         activeTabIdRef.current = nextTab.id
@@ -2220,7 +2280,7 @@ function App() {
    * 首次启动、关闭全部标签页、恢复失败回到空状态。
    */
   const showWelcome =
-    tabs.length === 1 && tabs[0].filePath === null && tabs[0].content === ''
+    !isRestorePending && tabs.length === 1 && tabs[0].filePath === null && tabs[0].content === ''
 
   /** 欢迎页：点击一条最近记录。目标已失效时移除该条并提示 */
   const handleOpenRecentItem = useCallback(
@@ -2286,21 +2346,8 @@ function App() {
   /** 快速打开浮层（Ctrl+P） */
   const [isQuickOpen, setIsQuickOpen] = useState(false)
 
-  /** 快速打开候选：已打开文件夹的全部 Markdown 文件（含相对路径片段） */
-  const quickOpenFiles: OpenableFile[] = useMemo(() => {
-    const files: OpenableFile[] = []
-    for (const folder of openedFolders) {
-      for (const entry of folder.files) {
-        if (entry.is_dir) continue
-        // 相对路径片段：去掉文件夹前缀与首个分隔符，保留子目录结构
-        const relative = entry.path.startsWith(folder.path)
-          ? entry.path.slice(folder.path.length).replace(/^[\\/]/, '')
-          : entry.name
-        files.push({ path: entry.path, name: entry.name, relativePath: relative })
-      }
-    }
-    return files
-  }, [openedFolders])
+  /** 快速打开候选：已打开文件夹的全部 Markdown 文件，含任意深度的子目录 */
+  const quickOpenFiles = useMemo(() => collectOpenableFiles(openedFolders), [openedFolders])
 
   const handleQuickOpenFile = useCallback(
     (path: string) => {
@@ -2871,7 +2918,7 @@ function App() {
         }
 
         if (path && systemOpenRequestRef.current === systemOpenRequest) {
-          await loadFile(path)
+          await loadFile(path, { recordRecent: false })
         }
       } catch (error) {
         console.error('Failed to load current file:', error)
@@ -2914,11 +2961,15 @@ function App() {
     }
 
     // 恢复全部结束后再放行状态持久化：此时 currentFile / openedFolders 已是恢复结果，
-    // 首次写盘不会破坏 localStorage 里保存的"上次打开的文档"
+    // 首次写盘不会破坏 localStorage 里保存的"上次打开的文档"。
+    // 文档与文件夹两路恢复互不依赖，并行执行（串行会让大文件的加载拖慢文件树出现）。
     void (async () => {
-      await loadCurrentFile()
-      await restoreFolders()
-      setIsSessionRestored(true)
+      try {
+        await Promise.all([loadCurrentFile(), restoreFolders()])
+      } finally {
+        setIsSessionRestored(true)
+        setIsRestorePending(false)
+      }
     })()
   }, [loadFile])
 
@@ -3961,7 +4012,7 @@ function App() {
               </aside>
             )}
             <div className={`editor-preview-container mode-${viewMode}`}>
-              {showWelcome ? (
+              {isRestorePending ? null : showWelcome ? (
                 <Welcome
                   recentItems={recentItems}
                   isMacOS={isMacOS}

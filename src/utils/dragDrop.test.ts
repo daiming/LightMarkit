@@ -11,13 +11,7 @@ describe('dragDrop', () => {
 
   it('路径应分为文件、文件夹与不支持三类', async () => {
     const outcome = await classifyDropPaths(
-      [
-        'C:\\docs\\a.md',
-        'C:\\notes',
-        'C:\\img.png',
-        'D:\\b.markdown',
-        'C:\\ghost.md',
-      ],
+      ['C:\\docs\\a.md', 'C:\\notes', 'C:\\img.png', 'D:\\b.markdown', 'C:\\ghost.md'],
       async (path) => {
         if (path === 'C:\\notes') return 'dir'
         if (path === 'C:\\ghost.md') return 'missing'

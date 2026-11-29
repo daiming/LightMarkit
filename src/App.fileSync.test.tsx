@@ -43,6 +43,9 @@ const windowMocks = {
   startDragging: vi.fn(),
   onCloseRequested: vi.fn().mockResolvedValue(vi.fn()),
   onDragDropEvent: vi.fn().mockResolvedValue(vi.fn()),
+  onResized: vi.fn().mockResolvedValue(vi.fn()),
+  isFullscreen: vi.fn().mockResolvedValue(false),
+  setFullscreen: vi.fn().mockResolvedValue(undefined),
 }
 
 // Mock Tauri APIs（与 App.test.tsx 保持一致的模拟面）

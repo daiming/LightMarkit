@@ -18,6 +18,52 @@ export interface OpenableFile {
   relativePath: string
 }
 
+/** 文件夹扫描结果里的一个条目（与 folderApi 的 FileInfo 一致，目录带 children） */
+export interface FileEntry {
+  name: string
+  path: string
+  is_dir: boolean
+  children?: FileEntry[]
+}
+
+/** 一个已打开的文件夹（名称、路径与扫描结果） */
+export interface OpenedFolder {
+  name: string
+  path: string
+  files: FileEntry[]
+}
+
+/** 相对路径开头的分隔符（Windows 的反斜杠或类 Unix 的正斜杠） */
+const PATH_SEPARATOR_PATTERN = /^[\\/]+/
+
+/**
+ * 把已打开文件夹的扫描结果整理成快速打开候选。
+ *
+ * 扫描结果是嵌套结构（目录的子项在 children 里），必须递归收集，
+ * 否则子目录里的文档搜不到；同一文件被多个文件夹覆盖时按路径去重。
+ */
+export function collectOpenableFiles(folders: OpenedFolder[]): OpenableFile[] {
+  const files: OpenableFile[] = []
+  const seen = new Set<string>()
+  const collect = (folder: OpenedFolder, entries: FileEntry[]) => {
+    for (const entry of entries) {
+      if (entry.is_dir) {
+        if (entry.children) collect(folder, entry.children)
+        continue
+      }
+      if (seen.has(entry.path)) continue
+      seen.add(entry.path)
+      // 相对路径片段：去掉文件夹前缀与首个分隔符，保留子目录结构
+      const relative = entry.path.startsWith(folder.path)
+        ? entry.path.slice(folder.path.length).replace(PATH_SEPARATOR_PATTERN, '')
+        : entry.name
+      files.push({ path: entry.path, name: entry.name, relativePath: relative })
+    }
+  }
+  for (const folder of folders) collect(folder, folder.files)
+  return files
+}
+
 /**
  * 计算查询词对单个文件的匹配得分；不匹配返回 null。
  * 得分越高排序越靠前（内部约定，无绝对含义）。

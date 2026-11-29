@@ -10,7 +10,9 @@ const files: OpenableFile[] = [
 
 describe('QuickOpen', () => {
   it('渲染输入框并自动聚焦', () => {
-    render(<QuickOpen files={files} emptyHint="请先打开文件夹" onClose={() => {}} onOpen={() => {}} />)
+    render(
+      <QuickOpen files={files} emptyHint="请先打开文件夹" onClose={() => {}} onOpen={() => {}} />
+    )
 
     const input = screen.getByRole('textbox', { name: '筛选文件' })
     expect(input).toBeInTheDocument()
@@ -21,7 +23,9 @@ describe('QuickOpen', () => {
   })
 
   it('输入查询词后按匹配过滤', () => {
-    render(<QuickOpen files={files} emptyHint="请先打开文件夹" onClose={() => {}} onOpen={() => {}} />)
+    render(
+      <QuickOpen files={files} emptyHint="请先打开文件夹" onClose={() => {}} onOpen={() => {}} />
+    )
 
     fireEvent.change(screen.getByRole('textbox', { name: '筛选文件' }), {
       target: { value: 'api' },

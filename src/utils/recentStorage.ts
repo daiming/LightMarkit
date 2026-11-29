@@ -1,8 +1,9 @@
 /**
  * 最近打开记录（欢迎页使用）。
  *
- * 记录最近打开的文件与文件夹（各按 path 去重，最新在前，上限 15 条），
- * 持久化在 localStorage。条目失效（文件被删/移动）由调用方在打开失败时移除。
+ * 记录最近打开的文件与文件夹（各按 path 去重，最新在前，上限 15 条）。
+ * 本模块的变更函数都是纯函数（可作为 state updater 调用），持久化由调用方在
+ * 状态变化后通过 persistRecentItems 完成。条目失效（文件被删/移动）由调用方在打开失败时移除。
  */
 
 const RECENT_STORAGE_KEY = 'lightmarkit.recent.v1'
@@ -65,16 +66,17 @@ export function addRecentItem(
   entry: { type: RecentItemKind; path: string; name: string }
 ): RecentItem[] {
   const rest = items.filter((item) => item.path !== entry.path)
-  const next = [{ ...entry, ts: Date.now() }, ...rest].slice(0, RECENT_ITEMS_LIMIT)
-  persist(next)
-  return next
+  return [{ ...entry, ts: Date.now() }, ...rest].slice(0, RECENT_ITEMS_LIMIT)
 }
 
 /** 移除单条（打开失败或用户手动移除） */
 export function removeRecentItem(items: RecentItem[], path: string): RecentItem[] {
-  const next = items.filter((item) => item.path !== path)
-  persist(next)
-  return next
+  return items.filter((item) => item.path !== path)
+}
+
+/** 把最近打开列表写入 localStorage（App 在列表变化时调用） */
+export function persistRecentItems(items: RecentItem[]): void {
+  persist(items)
 }
 
 /** 清空全部最近打开（设置页入口） */
