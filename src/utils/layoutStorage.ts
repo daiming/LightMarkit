@@ -4,12 +4,18 @@ export type LayoutPreferences = {
   sidebarWidth: number
   outlineWidth: number
   leftWidth: number
+  /** 用户是否希望显示文件树（窄窗口会临时自动折叠，此偏好本身不变） */
+  showFileSidebar: boolean
+  /** 用户是否希望显示大纲栏（窄窗口会临时自动折叠，此偏好本身不变） */
+  showOutline: boolean
 }
 
 const DEFAULT_LAYOUT: LayoutPreferences = {
   sidebarWidth: 250,
   outlineWidth: 260,
   leftWidth: 50,
+  showFileSidebar: true,
+  showOutline: true,
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -52,6 +58,9 @@ export function loadLayoutPreferences(): LayoutPreferences {
         20,
         80
       ),
+      // 字段缺失（旧版本数据）视为显示，只有显式 false 才隐藏
+      showFileSidebar: parsed.showFileSidebar !== false,
+      showOutline: parsed.showOutline !== false,
     }
   } catch {
     return { ...DEFAULT_LAYOUT }
@@ -70,6 +79,8 @@ export function saveLayoutPreferences(preferences: LayoutPreferences): void {
         sidebarWidth: clamp(preferences.sidebarWidth, 180, 520),
         outlineWidth: clamp(preferences.outlineWidth, 180, 480),
         leftWidth: clamp(preferences.leftWidth, 20, 80),
+        showFileSidebar: preferences.showFileSidebar,
+        showOutline: preferences.showOutline,
       })
     )
   } catch {

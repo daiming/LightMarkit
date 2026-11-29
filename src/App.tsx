@@ -143,6 +143,13 @@ const MAX_SIDEBAR_WIDTH = 520
 const MIN_OUTLINE_WIDTH = 220
 const MAX_OUTLINE_WIDTH = 480
 const APP_LAYOUT_STORAGE_KEY = 'lightmarkit.layout.v1'
+/**
+ * 窄窗口自动折叠阈值（视口 CSS 宽度）：
+ * 低于 1100px 先收大纲（正文 ≥ 900 - 文件树宽度），低于 900px 连文件树一起收起，
+ * 保证最小窗口（800×600）下正文仍有足够宽度。窗口拉大后自动恢复用户的显示偏好。
+ */
+const OUTLINE_AUTO_COLLAPSE_WIDTH = 1100
+const FILE_SIDEBAR_AUTO_COLLAPSE_WIDTH = 900
 const MIN_CONTENT_FONT_SIZE = 12
 const MAX_CONTENT_FONT_SIZE = 28
 let nextTabId = 1
@@ -445,23 +452,41 @@ function TypographyControl({
 }
 
 interface SettingsPageProps {
-  fullWidth: boolean
+  /** 编辑器（源码视图）是否铺满宽度 */
+  editorFullWidth: boolean
+  /** 预览是否铺满宽度（默认阅读宽度） */
+  previewFullWidth: boolean
   typography: TypographyPreferences
   isMacOS: boolean
   updateStatus: UpdateStatus
-  onWidthChange: (fullWidth: boolean) => void
+  onEditorWidthChange: (fullWidth: boolean) => void
+  onPreviewWidthChange: (fullWidth: boolean) => void
   onTypographyChange: (preferences: Partial<TypographyPreferences>) => void
   onOpenRepository: () => void
   onCheckForUpdates: () => void
   onInstallUpdate: () => void
 }
 
+/** 宽度选择卡片的文案：同一套卡片用于预览与编辑器两组选项 */
+const WIDTH_OPTION_TEXT = {
+  full: {
+    strong: '铺满',
+    small: '充分利用区域宽度，左右保留 24px 间距',
+  },
+  reading: {
+    strong: '默认阅读宽度',
+    small: '正文居中显示，最大宽度 920px',
+  },
+} as const
+
 function SettingsPage({
-  fullWidth,
+  editorFullWidth,
+  previewFullWidth,
   typography,
   isMacOS,
   updateStatus,
-  onWidthChange,
+  onEditorWidthChange,
+  onPreviewWidthChange,
   onTypographyChange,
   onOpenRepository,
   onCheckForUpdates,
@@ -507,44 +532,60 @@ function SettingsPage({
             <div className="settings-card">
               <div className="settings-card-heading">
                 <h3>内容宽度</h3>
-                <p>选择适合当前写作习惯的页面布局。</p>
+                <p>预览与编辑器可以分别选择阅读宽度或铺满。</p>
               </div>
-              <div className="settings-width-options" role="radiogroup" aria-label="内容宽度">
-                <button
-                  type="button"
-                  className={`settings-width-card ${fullWidth ? 'selected' : ''}`}
-                  role="radio"
-                  aria-checked={fullWidth}
-                  onClick={() => onWidthChange(true)}
-                >
-                  <span className="settings-width-preview full" aria-hidden="true">
-                    <i />
-                    <i />
-                    <i />
-                  </span>
-                  <span>
-                    <strong>铺满</strong>
-                    <small>充分利用编辑区域宽度，左右保留 24px 间距</small>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className={`settings-width-card ${fullWidth ? '' : 'selected'}`}
-                  role="radio"
-                  aria-checked={!fullWidth}
-                  onClick={() => onWidthChange(false)}
-                >
-                  <span className="settings-width-preview reading" aria-hidden="true">
-                    <i />
-                    <i />
-                    <i />
-                  </span>
-                  <span>
-                    <strong>默认阅读宽度</strong>
-                    <small>正文居中显示，最大宽度 920px</small>
-                  </span>
-                </button>
+              <div className="settings-width-options" role="radiogroup" aria-label="预览宽度">
+                {([false, true] as const).map((full) => (
+                  <button
+                    key={`preview-${full}`}
+                    type="button"
+                    className={`settings-width-card ${previewFullWidth === full ? 'selected' : ''}`}
+                    role="radio"
+                    aria-checked={previewFullWidth === full}
+                    onClick={() => onPreviewWidthChange(full)}
+                  >
+                    <span
+                      className={`settings-width-preview ${full ? 'full' : 'reading'}`}
+                      aria-hidden="true"
+                    >
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    <span>
+                      <strong>{WIDTH_OPTION_TEXT[full ? 'full' : 'reading'].strong}</strong>
+                      <small>{WIDTH_OPTION_TEXT[full ? 'full' : 'reading'].small}</small>
+                    </span>
+                  </button>
+                ))}
               </div>
+              <p className="settings-width-caption">预览：阅读文章时的默认宽度。</p>
+              <div className="settings-width-options" role="radiogroup" aria-label="编辑器宽度">
+                {([true, false] as const).map((full) => (
+                  <button
+                    key={`editor-${full}`}
+                    type="button"
+                    className={`settings-width-card ${editorFullWidth === full ? 'selected' : ''}`}
+                    role="radio"
+                    aria-checked={editorFullWidth === full}
+                    onClick={() => onEditorWidthChange(full)}
+                  >
+                    <span
+                      className={`settings-width-preview ${full ? 'full' : 'reading'}`}
+                      aria-hidden="true"
+                    >
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    <span>
+                      <strong>{WIDTH_OPTION_TEXT[full ? 'full' : 'reading'].strong}</strong>
+                      <small>{WIDTH_OPTION_TEXT[full ? 'full' : 'reading'].small}</small>
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <p className="settings-width-caption">编辑器：撰写与修改源码时的宽度。</p>
             </div>
             <div className="settings-card settings-typography-card">
               <div className="settings-card-heading">
@@ -826,6 +867,65 @@ function App() {
       return true
     }
   })
+  /**
+   * 预览宽度：默认使用阅读宽度（正文列宽上限、居中），最大化窗口时不再把一行文字
+   * 拉到上千像素。此前预览与编辑器共用同一个宽度开关；拆分后各自独立记忆。
+   * 旧版本没有单独的预览字段——沿用当时共用的 editorWidthMode 作为初值，
+   * 显式选过"铺满"的用户观感保持不变。
+   */
+  const [isPreviewFullWidth, setIsPreviewFullWidth] = useState(() => {
+    try {
+      const raw = localStorage.getItem(APP_STATE_STORAGE_KEY)
+      if (!raw) return false
+      const parsed = JSON.parse(raw) as {
+        previewWidthMode?: 'full' | 'reading'
+        editorWidthMode?: 'full' | 'reading'
+      }
+      const mode = parsed.previewWidthMode ?? parsed.editorWidthMode
+      return mode === 'full'
+    } catch {
+      return false
+    }
+  })
+  /** 文件树 / 大纲的显示偏好；窄窗口会临时自动折叠，偏好本身不受影响 */
+  const [isFileSidebarPreferred, setIsFileSidebarPreferred] = useState(() => {
+    try {
+      const raw = localStorage.getItem(APP_LAYOUT_STORAGE_KEY)
+      if (!raw) return true
+      const parsed = JSON.parse(raw) as { showFileSidebar?: boolean }
+      return parsed.showFileSidebar !== false
+    } catch {
+      return true
+    }
+  })
+  const [isOutlinePreferred, setIsOutlinePreferred] = useState(() => {
+    try {
+      const raw = localStorage.getItem(APP_LAYOUT_STORAGE_KEY)
+      if (!raw) return true
+      const parsed = JSON.parse(raw) as { showOutline?: boolean }
+      return parsed.showOutline !== false
+    } catch {
+      return true
+    }
+  })
+  /** 视口宽度：驱动窄窗口自动折叠（窗口尺寸变化时更新） */
+  const [windowWidth, setWindowWidth] = useState(() =>
+    typeof window === 'undefined' ? 1200 : window.innerWidth
+  )
+  /** 专注模式：隐藏文件树、大纲与菜单区，只留正文与标签栏（不持久化） */
+  const [isFocusMode, setIsFocusMode] = useState(false)
+  /** 系统全屏状态（F11 切换） */
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  /** 专注模式的只读镜像：供不随状态重建的 document 级键盘监听读取 */
+  const isFocusModeRef = useRef(isFocusMode)
+  useEffect(() => {
+    isFocusModeRef.current = isFocusMode
+  }, [isFocusMode])
+  /** 设置页开关的只读镜像：Esc 的关闭优先级判断用 */
+  const isSettingsPageOpenRef = useRef(isSettingsPageOpen)
+  useEffect(() => {
+    isSettingsPageOpenRef.current = isSettingsPageOpen
+  }, [isSettingsPageOpen])
   const [typographyPreferences, setTypographyPreferences] =
     useState<TypographyPreferences>(loadTypographyPreferences)
   const autoSaveTimerRef = useRef<number | null>(null)
@@ -1382,11 +1482,60 @@ function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(APP_LAYOUT_STORAGE_KEY, JSON.stringify({ sidebarWidth, outlineWidth }))
+      localStorage.setItem(
+        APP_LAYOUT_STORAGE_KEY,
+        JSON.stringify({
+          sidebarWidth,
+          outlineWidth,
+          showFileSidebar: isFileSidebarPreferred,
+          showOutline: isOutlinePreferred,
+        })
+      )
     } catch {
       // ignore storage failures
     }
-  }, [sidebarWidth, outlineWidth])
+  }, [sidebarWidth, outlineWidth, isFileSidebarPreferred, isOutlinePreferred])
+
+  // 视口宽度跟踪：窗口被拖窄/拉大时驱动侧栏的自动折叠与恢复
+  useEffect(() => {
+    const handleResize = () => setWindowWidth(window.innerWidth)
+    window.addEventListener('resize', handleResize)
+    return () => window.removeEventListener('resize', handleResize)
+  }, [])
+
+  // 面板实际可见性 = 用户偏好 ∧ 非专注模式 ∧ 未触发窄窗自动折叠。
+  // 自动折叠是临时的：偏好原样保存，窗口拉大后面板自动恢复。
+  const isFileSidebarVisible =
+    !isFocusMode && isFileSidebarPreferred && windowWidth >= FILE_SIDEBAR_AUTO_COLLAPSE_WIDTH
+  const isOutlineVisible =
+    !isFocusMode && isOutlinePreferred && windowWidth >= OUTLINE_AUTO_COLLAPSE_WIDTH
+
+  /** 标题栏 / 视图菜单：切换文件树栏的显示偏好 */
+  const handleToggleFileSidebar = useCallback(() => {
+    setIsFileSidebarPreferred((preferred) => !preferred)
+  }, [])
+
+  /** 标题栏 / 视图菜单：切换大纲栏的显示偏好 */
+  const handleToggleOutline = useCallback(() => {
+    setIsOutlinePreferred((preferred) => !preferred)
+  }, [])
+
+  /** F8 / 视图菜单：进入或退出专注模式（只留正文与标签栏） */
+  const handleToggleFocusMode = useCallback(() => {
+    setIsFocusMode((enabled) => !enabled)
+  }, [])
+
+  /** F11 / 视图菜单：进入或退出系统全屏 */
+  const handleToggleFullscreen = useCallback(async () => {
+    try {
+      const appWindow = getCurrentWindow()
+      const next = !(await appWindow.isFullscreen())
+      await appWindow.setFullscreen(next)
+      setIsFullscreen(next)
+    } catch (error) {
+      console.error('Failed to toggle fullscreen:', error)
+    }
+  }, [])
 
   useEffect(() => {
     // 启动恢复完成前不落盘，避免把尚未恢复的初始状态（currentFile 为 null）写进存储
@@ -1403,6 +1552,7 @@ function App() {
             files: [],
           })),
           editorWidthMode: isEditorFullWidth ? 'full' : 'reading',
+          previewWidthMode: isPreviewFullWidth ? 'full' : 'reading',
           typography: typographyPreferences,
           currentFile,
         })
@@ -1410,7 +1560,14 @@ function App() {
     } catch {
       // ignore storage failures
     }
-  }, [isSessionRestored, openedFolders, isEditorFullWidth, typographyPreferences, currentFile])
+  }, [
+    isSessionRestored,
+    openedFolders,
+    isEditorFullWidth,
+    isPreviewFullWidth,
+    typographyPreferences,
+    currentFile,
+  ])
 
   const runToolbarAction = useCallback((action: () => unknown | Promise<unknown>) => {
     setOpenMenu(null)
@@ -2226,6 +2383,18 @@ function App() {
           setIsSettingsPageOpen(false)
           handleToggleViewMode()
           break
+        case 'toggle-file-sidebar':
+          handleToggleFileSidebar()
+          break
+        case 'toggle-outline':
+          handleToggleOutline()
+          break
+        case 'toggle-fullscreen':
+          void handleToggleFullscreen()
+          break
+        case 'toggle-focus-mode':
+          handleToggleFocusMode()
+          break
         case 'settings':
           setIsSettingsPageOpen(true)
           break
@@ -2250,6 +2419,10 @@ function App() {
     handleOpenFile,
     handleOpenFolder,
     handleSaveFile,
+    handleToggleFileSidebar,
+    handleToggleFocusMode,
+    handleToggleFullscreen,
+    handleToggleOutline,
     handleToggleViewMode,
   ])
 
@@ -2570,6 +2743,21 @@ function App() {
         e.preventDefault()
         handleSaveFile()
       }
+
+      // F11 全屏（浏览器的默认行为已被阻止）
+      if (e.key === 'F11') {
+        e.preventDefault()
+        e.stopPropagation()
+        void handleToggleFullscreen()
+        return
+      }
+
+      // F8 专注模式
+      if (e.key === 'F8') {
+        e.preventDefault()
+        e.stopPropagation()
+        handleToggleFocusMode()
+      }
     }
 
     // 使用捕获阶段抢先处理 Ctrl/Command+/，避免 CodeMirror 将它解释为“注释当前行”
@@ -2583,6 +2771,8 @@ function App() {
     handleOpenFile,
     handleOpenFolder,
     handleSaveFile,
+    handleToggleFocusMode,
+    handleToggleFullscreen,
     handleToggleViewMode,
     handleUndo,
     isMacOS,
@@ -2601,7 +2791,12 @@ function App() {
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setOpenMenu(null)
-        setIsSettingsPageOpen(false)
+        // 设置页优先关闭；两者都没打开时 Esc 退出专注模式
+        if (isSettingsPageOpenRef.current) {
+          setIsSettingsPageOpen(false)
+        } else if (isFocusModeRef.current) {
+          setIsFocusMode(false)
+        }
       }
     }
 
@@ -3062,7 +3257,7 @@ function App() {
   const toggleViewLabel = viewMode === 'edit' ? '切换到预览' : '切换到编辑'
 
   return (
-    <div className="app-container">
+    <div className={`app-container ${isFocusMode ? 'focus-mode' : ''}`}>
       <header
         className={`app-header ${isMacOS ? 'platform-macos' : 'platform-windows'}`}
         ref={headerActionsRef}
@@ -3169,6 +3364,49 @@ function App() {
           >
             {viewMode === 'edit' ? '预览' : '编辑'}
             <kbd>{toggleViewShortcut}</kbd>
+          </button>
+
+          {/* 面板显隐与视图状态：文件树仅在打开文件夹后有意义 */}
+          <button
+            type="button"
+            className={`undo-button text-button ${isFileSidebarPreferred ? 'is-active' : ''}`}
+            onClick={handleToggleFileSidebar}
+            disabled={openedFolders.length === 0}
+            aria-pressed={isFileSidebarPreferred}
+            aria-label="文件树"
+            title={isFileSidebarPreferred ? '隐藏文件树' : '显示文件树'}
+          >
+            文件树
+          </button>
+          <button
+            type="button"
+            className={`undo-button text-button ${isOutlinePreferred ? 'is-active' : ''}`}
+            onClick={handleToggleOutline}
+            aria-pressed={isOutlinePreferred}
+            aria-label="大纲"
+            title={isOutlinePreferred ? '隐藏大纲' : '显示大纲'}
+          >
+            大纲
+          </button>
+          <button
+            type="button"
+            className={`undo-button text-button ${isFullscreen ? 'is-active' : ''}`}
+            onClick={() => void handleToggleFullscreen()}
+            aria-pressed={isFullscreen}
+            aria-label="全屏"
+            title="全屏 (F11)"
+          >
+            全屏
+          </button>
+          <button
+            type="button"
+            className={`undo-button text-button ${isFocusMode ? 'is-active' : ''}`}
+            onClick={handleToggleFocusMode}
+            aria-pressed={isFocusMode}
+            aria-label="专注模式"
+            title="专注模式 (F8)，Esc 退出"
+          >
+            专注
           </button>
 
           <button
@@ -3387,11 +3625,13 @@ function App() {
       <main className="app-main">
         {isSettingsPageOpen ? (
           <SettingsPage
-            fullWidth={isEditorFullWidth}
+            editorFullWidth={isEditorFullWidth}
+            previewFullWidth={isPreviewFullWidth}
             typography={typographyPreferences}
             isMacOS={isMacOS}
             updateStatus={updateStatus}
-            onWidthChange={setIsEditorFullWidth}
+            onEditorWidthChange={setIsEditorFullWidth}
+            onPreviewWidthChange={setIsPreviewFullWidth}
             onTypographyChange={(preferences) =>
               setTypographyPreferences((current) => ({ ...current, ...preferences }))
             }
@@ -3401,7 +3641,9 @@ function App() {
           />
         ) : (
           <div
-            className={`main-content ${openedFolders.length > 0 ? 'with-sidebar' : ''}`}
+            className={`main-content ${
+              openedFolders.length > 0 && isFileSidebarVisible ? 'with-sidebar' : ''
+            }`}
             style={
               {
                 ...(openedFolders.length > 0 ? { '--sidebar-width': `${sidebarWidth}px` } : {}),
@@ -3411,7 +3653,7 @@ function App() {
               } as React.CSSProperties
             }
           >
-            {openedFolders.length > 0 && (
+            {openedFolders.length > 0 && isFileSidebarVisible && (
               <aside className="file-sidebar">
                 <FileList
                   folders={openedFolders}
@@ -3430,7 +3672,7 @@ function App() {
               </aside>
             )}
             <div className={`editor-preview-container mode-${viewMode}`}>
-              <div className="editor-preview-surface">
+                {/* 标签栏横跨内容区整行（位于大纲之上），不再被大纲栏截断 */}
                 <div className="document-tabs" role="tablist" aria-label="打开的文档">
                   <div ref={tabViewportRef} className="document-tabs-viewport">
                     <div className="document-tabs-list">
@@ -3517,6 +3759,8 @@ function App() {
                     </button>
                   </div>
                 </div>
+                <div className="content-body">
+                <div className="editor-preview-surface">
                 <div className="document-view-area">
                   {tabs.map((tab) => {
                     const isActive = tab.id === activeTabId
@@ -3571,7 +3815,7 @@ function App() {
                               pendingAnchor={pendingAnchor}
                               onOpenDocLink={(link) => void handleOpenDocLink(link)}
                               onAnchorHandled={() => setPendingAnchor(null)}
-                              className={isEditorFullWidth ? 'full-width-preview' : ''}
+                              className={isPreviewFullWidth ? 'full-width-preview' : ''}
                             />
                           </div>
                         )}
@@ -3580,6 +3824,7 @@ function App() {
                   })}
                 </div>
               </div>
+              {isOutlineVisible && (
               <aside
                 className="outline-sidebar"
                 style={{ width: outlineWidth, flex: `0 0 ${outlineWidth}px` }}
@@ -3598,6 +3843,8 @@ function App() {
                   title="拖动调整大纲栏宽度"
                 />
               </aside>
+              )}
+                </div>
             </div>
           </div>
         )}

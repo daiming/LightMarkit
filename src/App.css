@@ -451,6 +451,29 @@ body,
     color 0.12s ease;
 }
 
+/* 文字型工具按钮（文件树 / 大纲 / 全屏 / 专注）：宽度随文字自适应 */
+.undo-button.text-button {
+  width: auto;
+  min-width: 0;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+/* 开关型按钮的"开启"状态：浅蓝底 + 主题蓝字，与悬停的瞬时反馈区分开 */
+.undo-button.is-active:not(:disabled) {
+  color: #174ea6;
+  background-color: #e5f3ff;
+}
+
+/*
+ * 专注模式（F8）：隐藏菜单区，只留正文与标签栏。
+ * 侧栏的隐藏由 App 的可见性计算完成，这里只负责菜单区；
+ * 保存状态提示保留，避免专注写作时错过保存失败信息。
+ */
+.app-container.focus-mode .app-menu-bar {
+  display: none;
+}
+
 .undo-button:hover:not(:disabled),
 .undo-button:focus-visible:not(:disabled) {
   color: #202124;
@@ -563,12 +586,21 @@ body,
 .editor-preview-container {
   position: relative;
   display: flex;
+  /* 标签栏在上横跨整行，正文行（编辑/预览面板 + 大纲栏）在其下并排 */
+  flex-direction: column;
   width: 100%;
   min-width: 0;
   height: 100%;
   min-height: 0;
   overflow: hidden;
   background-color: #eef2f7;
+}
+
+.content-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
 }
 
 .editor-preview-surface {
@@ -958,6 +990,13 @@ body,
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   margin-top: 18px;
+}
+
+/* 两组宽度选项之间的说明（预览 / 编辑器） */
+.settings-width-caption {
+  margin: 10px 0 0;
+  color: #687386;
+  font-size: 12px;
 }
 
 .settings-width-card {

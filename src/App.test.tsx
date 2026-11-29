@@ -209,35 +209,45 @@ describe('App', () => {
     expect(screen.queryByRole('button', { name: '分屏' })).not.toBeInTheDocument()
   })
 
-  it('应该通过独立设置页在铺满和默认阅读宽度之间切换', () => {
+  it('应该通过独立设置页分别设置预览与编辑器的宽度', async () => {
     render(<App />)
 
+    // 默认值：编辑器铺满（沿用既有行为），预览使用阅读宽度
     expect(screen.getByTestId('editor-container')).toHaveClass('full-width-editor')
     fireEvent.click(screen.getByRole('button', { name: '设置' }))
 
     expect(screen.getByRole('heading', { name: '设置' })).toBeInTheDocument()
-    expect(screen.queryByTestId('editor-container')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '编辑' })).toHaveAttribute('aria-current', 'page')
-    expect(
-      screen.getByRole('heading', { name: '编辑' }).closest('.settings-detail')
-    ).not.toBeNull()
-    expect(screen.queryByRole('heading', { name: '关于 LightMarkit' })).not.toBeInTheDocument()
-    expect(screen.getByRole('radio', { name: /铺满/ })).toBeChecked()
-    fireEvent.click(screen.getByRole('radio', { name: /默认阅读宽度/ }))
-    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    const previewGroup = screen.getByRole('radiogroup', { name: '预览宽度' })
+    const editorGroup = screen.getByRole('radiogroup', { name: '编辑器宽度' })
+    expect(within(previewGroup).getByRole('radio', { name: /默认阅读宽度/ })).toBeChecked()
+    expect(within(editorGroup).getByRole('radio', { name: /铺满/ })).toBeChecked()
 
-    expect(screen.getByTestId('editor-container')).not.toHaveClass('full-width-editor')
-    fireEvent.keyDown(window, { key: 'e', ctrlKey: true })
-    expect(screen.getByTestId('preview-container')).not.toHaveClass('full-width-preview')
-    fireEvent.keyDown(window, { key: 'e', ctrlKey: true })
-
+    // 预览切为铺满：切到预览视图验证，编辑器宽度不受影响（仍在预览看不到编辑器，回编辑模式核对）
+    fireEvent.click(within(previewGroup).getByRole('radio', { name: /铺满/ }))
     fireEvent.click(screen.getByRole('button', { name: '设置' }))
-    fireEvent.click(screen.getByRole('radio', { name: /铺满/ }))
-    fireEvent.click(screen.getByRole('button', { name: '设置' }))
-
-    expect(screen.getByTestId('editor-container')).toHaveClass('full-width-editor')
     fireEvent.keyDown(window, { key: 'e', ctrlKey: true })
     expect(screen.getByTestId('preview-container')).toHaveClass('full-width-preview')
+    fireEvent.keyDown(window, { key: 'e', ctrlKey: true })
+    expect(screen.getByTestId('editor-container')).toHaveClass('full-width-editor')
+
+    // 编辑器切为阅读宽度：预览保持铺满，两组互不干扰
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    const editorGroupReopened = screen.getByRole('radiogroup', { name: '编辑器宽度' })
+    fireEvent.click(within(editorGroupReopened).getByRole('radio', { name: /默认阅读宽度/ }))
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    expect(screen.getByTestId('editor-container')).not.toHaveClass('full-width-editor')
+    fireEvent.keyDown(window, { key: 'e', ctrlKey: true })
+    expect(screen.getByTestId('preview-container')).toHaveClass('full-width-preview')
+
+    // 各自的选择分别持久化（持久化在启动恢复完成后异步落盘，等待写入）
+    await waitFor(() => {
+      const stored = JSON.parse(localStorage.getItem('lightmarkit.app-state.v1') ?? '{}') as {
+        previewWidthMode?: string
+        editorWidthMode?: string
+      }
+      expect(stored.previewWidthMode).toBe('full')
+      expect(stored.editorWidthMode).toBe('reading')
+    })
   })
 
   it('应该同步调整并保存编辑器与预览的字体字号', async () => {
@@ -297,12 +307,29 @@ describe('App', () => {
     expect(screen.getByTestId('editor-container')).toHaveClass('full-width-editor')
   })
 
-  it('应该始终显示大纲且不再提供显隐按钮', () => {
+  it('应该始终显示大纲且显隐按钮只切换偏好', () => {
     render(<App />)
 
     expect(screen.getByLabelText('文档大纲为空')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '隐藏大纲' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '显示大纲' })).not.toBeInTheDocument()
+    // 大纲开关是标题栏上的"大纲"按钮（aria-pressed 表状态），不再是菜单项
+    const outlineToggle = screen.getByRole('button', { name: '大纲' })
+    expect(outlineToggle).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('窄窗口应自动折叠大纲与文件树，拉宽后恢复', () => {
+    // 模拟窄窗口（低于大纲折叠阈值 1100px）
+    window.innerWidth = 800
+    render(<App />)
+
+    expect(screen.queryByLabelText('文档大纲为空')).not.toBeInTheDocument()
+
+    // 拉宽到桌面默认尺寸后大纲恢复（偏好未被窄窗折叠改变）
+    window.innerWidth = 1280
+    fireEvent(window, new Event('resize'))
+
+    expect(screen.getByLabelText('文档大纲为空')).toBeInTheDocument()
+
+    window.innerWidth = 1280
   })
 
   it('应该按分类渲染顶部工具栏', () => {
@@ -312,6 +339,10 @@ describe('App', () => {
     const exportButton = screen.getByRole('button', { name: '导出' })
     const settingsButton = screen.getByRole('button', { name: '设置' })
     const viewModeButton = screen.getByRole('button', { name: '切换到预览' })
+    const fileTreeButton = screen.getByRole('button', { name: '文件树' })
+    const outlineToggle = screen.getByRole('button', { name: '大纲' })
+    const fullscreenButton = screen.getByRole('button', { name: '全屏' })
+    const focusButton = screen.getByRole('button', { name: '专注模式' })
     const navBackButton = screen.getByRole('button', { name: '后退' })
     const navForwardButton = screen.getByRole('button', { name: '前进' })
     const undoButton = screen.getByRole('button', { name: '撤销' })
@@ -321,13 +352,18 @@ describe('App', () => {
       exportButton.closest('.toolbar-menu'),
       settingsButton,
       viewModeButton,
+      fileTreeButton,
+      outlineToggle,
+      fullscreenButton,
+      focusButton,
       navBackButton,
       navForwardButton,
       undoButton,
     ])
-    // 无历史时后退/前进都不可用
+    // 无历史时后退/前进都不可用；没有打开文件夹时文件树开关不可用
     expect(navBackButton).toBeDisabled()
     expect(navForwardButton).toBeDisabled()
+    expect(fileTreeButton).toBeDisabled()
     expect(settingsButton).toHaveTextContent('设置')
     expect(screen.queryByRole('button', { name: '关于' })).not.toBeInTheDocument()
     expect(screen.queryByText('视图')).not.toBeInTheDocument()

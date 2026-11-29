@@ -2176,7 +2176,36 @@ fn build_macos_menu(app: &tauri::App<tauri::Wry>) -> tauri::Result<Menu<tauri::W
         true,
         Some("CmdOrCtrl+E"),
     )?;
-    let view_menu = Submenu::with_items(app, "视图", true, &[&toggle_view])?;
+    // 侧栏显隐 / 全屏 / 专注模式：动作都由前端处理（见 system-menu-action 事件）。
+    // 文件树显隐不给默认快捷键——Ctrl+B 在编辑器内是"加粗"，避免全局加速器抢占。
+    let toggle_file_sidebar = MenuItem::with_id(
+        app,
+        "toggle-file-sidebar",
+        "显示/隐藏 文件树",
+        true,
+        None::<&str>,
+    )?;
+    let toggle_outline =
+        MenuItem::with_id(app, "toggle-outline", "显示/隐藏 大纲", true, None::<&str>)?;
+    let toggle_focus =
+        MenuItem::with_id(app, "toggle-focus-mode", "专注模式", true, Some("F8"))?;
+    let toggle_fullscreen =
+        MenuItem::with_id(app, "toggle-fullscreen", "全屏", true, Some("F11"))?;
+    let view_separator = PredefinedMenuItem::separator(app)?;
+    let view_menu = Submenu::with_items(
+        app,
+        "视图",
+        true,
+        &[
+            &toggle_view,
+            &view_separator,
+            &toggle_file_sidebar,
+            &toggle_outline,
+            &view_separator,
+            &toggle_focus,
+            &toggle_fullscreen,
+        ],
+    )?;
 
     let minimize = PredefinedMenuItem::minimize(app, Some("最小化"))?;
     let fullscreen = PredefinedMenuItem::fullscreen(app, Some("进入全屏幕"))?;
