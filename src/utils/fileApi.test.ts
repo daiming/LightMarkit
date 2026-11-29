@@ -142,11 +142,24 @@ describe('fileApi', () => {
       expect(describeFileError(FILE_NOT_FOUND_ERROR)).toBe('文件已被删除或移动')
     })
 
-    it('其它错误应保留原始信息', () => {
+    it('应该把常见的系统写入错误翻译成说明与建议动作', () => {
+      // Windows 的中文文案与 os error 编码两种形态都要能识别
       expect(describeFileError('Failed to rename temp file: 拒绝访问。 (os error 5)')).toBe(
-        'Failed to rename temp file: 拒绝访问。 (os error 5)'
+        '没有写入权限：文件可能是只读的，或当前用户无权写入，可尝试另存为其它位置'
       )
-      expect(describeFileError(new Error('Permission denied'))).toBe('Permission denied')
+      expect(describeFileError(new Error('Permission denied'))).toBe(
+        '没有写入权限：文件可能是只读的，或当前用户无权写入，可尝试另存为其它位置'
+      )
+      expect(describeFileError('os error 32: 另一个程序正在使用此文件，进程无法访问。')).toBe(
+        '文件正被其它程序占用，请关闭占用它的程序后重试，或另存为其它位置'
+      )
+      expect(describeFileError(new Error('写入失败: os error 112'))).toBe(
+        '磁盘空间不足，请清理空间后重试，或另存到其它磁盘'
+      )
+    })
+
+    it('无法识别的错误应保留原始信息', () => {
+      expect(describeFileError('未知错误 xyz')).toBe('未知错误 xyz')
     })
 
     it('应该能识别文件不存在与写入冲突两种错误码', () => {

@@ -50,6 +50,10 @@ describe('App window close behavior', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    // 本文件此前没有清理 localStorage：以前挂载时的持久化缺陷恰好会在启动时
+    // 把上一用例留下的 currentFile 覆盖成 null，掩盖了用例间的状态泄漏；
+    // 启动恢复修复后，泄漏的 currentFile 会被真实恢复并改变用例前提，必须显式清理
+    localStorage.clear()
     vi.mocked(getCurrentWindow).mockReturnValue(
       mockWindow as unknown as ReturnType<typeof getCurrentWindow>
     )

@@ -801,8 +801,17 @@ function App() {
   const saveRetryCountRef = useRef(0)
   /** 每个标签页最近一次磁盘同步请求的序号，用于丢弃被更新请求超越的过期读取结果 */
   const syncRequestRef = useRef<Map<string, number>>(new Map())
-  /** 最近一次保存失败的说明；保存成功或用户处理后清空 */
-  const [saveError, setSaveError] = useState<string | null>(null)
+  /** 最近一次保存失败的说明与出错的标签页；保存成功或用户处理后清空 */
+  const [saveError, setSaveError] = useState<{ tabId: string; message: string } | null>(null)
+  /**
+   * 本次会话的启动恢复（上次文档 + 文件夹列表）是否已完成。
+   * 恢复完成前禁止把应用状态写回 localStorage：挂载瞬间 currentFile 还是初始值 null，
+   * 若不加以阻止，持久化 effect 会先于恢复逻辑运行，把 localStorage 里保存的
+   * "上次打开的文档"覆盖成 null，导致重启后永远恢复不回来。
+   */
+  const [isSessionRestored, setIsSessionRestored] = useState(false)
+  /** 启动恢复只执行一次的守卫：恢复 effect 的依赖可能变化导致 effect 重跑，恢复不能重跑 */
+  const hasSessionRestoreStartedRef = useRef(false)
 
   const exportingPhase = exportStatus.state === 'exporting' ? exportStatus.phase : null
 
@@ -953,7 +962,10 @@ function App() {
       console.error('Failed to save file:', error)
       const tab = tabsRef.current.find((item) => item.id === tabId)
       setSaveStatus('error')
-      setSaveError(`无法保存「${tab ? getTabLabel(tab) : '文档'}」：${describeFileError(error)}`)
+      setSaveError({
+        tabId,
+        message: `无法保存「${tab ? getTabLabel(tab) : '文档'}」：${describeFileError(error)}`,
+      })
 
       // 持续性的写入失败（只读、被占用等）重试多少次都一样：每轮编辑只自动重试一次，
       // 之后由用户点击"重试"或继续编辑时再试，避免无休止地反复写盘
@@ -1306,6 +1318,10 @@ function App() {
   }, [sidebarWidth, outlineWidth])
 
   useEffect(() => {
+    // 启动恢复完成前不落盘，避免把尚未恢复的初始状态（currentFile 为 null）写进存储
+    if (!isSessionRestored) {
+      return
+    }
     try {
       localStorage.setItem(
         APP_STATE_STORAGE_KEY,
@@ -1323,7 +1339,7 @@ function App() {
     } catch {
       // ignore storage failures
     }
-  }, [openedFolders, isEditorFullWidth, typographyPreferences, currentFile])
+  }, [isSessionRestored, openedFolders, isEditorFullWidth, typographyPreferences, currentFile])
 
   const runToolbarAction = useCallback((action: () => unknown | Promise<unknown>) => {
     setOpenMenu(null)
@@ -1715,6 +1731,9 @@ function App() {
 
       const nextTabs = currentTabs.filter((tab) => tab.id !== tabId)
       setTabs(nextTabs)
+
+      // 保存失败提示条指向的标签页被关闭后，"重试 / 另存为"都已无从执行，同步收起提示
+      setSaveError((error) => (error && error.tabId === tabId ? null : error))
 
       if (tabId !== activeTabIdRef.current) return
 
@@ -2203,8 +2222,15 @@ function App() {
     }
   }, [currentFile, handleSaveFile, hasUnsavedChanges])
 
-  // 加载当前文件 + 恢复上次文件夹
+  // 加载当前文件 + 恢复上次文件夹（整个流程只在首次挂载时执行一次）
   useEffect(() => {
+    // effect 的依赖（loadFile）可能随其它状态变化而更新身份，导致 effect 重跑；
+    // 恢复是"一次性"动作，用 ref 保证即使 effect 重跑也不会再恢复一遍
+    if (hasSessionRestoreStartedRef.current) {
+      return
+    }
+    hasSessionRestoreStartedRef.current = true
+
     const loadCurrentFile = async () => {
       const systemOpenRequest = systemOpenRequestRef.current
 
@@ -2268,8 +2294,13 @@ function App() {
       }
     }
 
-    void loadCurrentFile()
-    void restoreFolders()
+    // 恢复全部结束后再放行状态持久化：此时 currentFile / openedFolders 已是恢复结果，
+    // 首次写盘不会破坏 localStorage 里保存的"上次打开的文档"
+    void (async () => {
+      await loadCurrentFile()
+      await restoreFolders()
+      setIsSessionRestored(true)
+    })()
   }, [loadFile])
 
   // 使用当前平台的主修饰键：Windows/Linux 为 Ctrl，macOS 为 Command。
@@ -2730,18 +2761,41 @@ function App() {
     }
   }
 
-  /** 用户点击"重试"：清掉失败状态，立刻再保存一次激活标签页 */
+  /** 用户点击"重试"：清掉失败状态，立刻再保存一次当初保存失败的那个标签页 */
   const handleRetrySave = useCallback(() => {
+    const tabId = saveError?.tabId ?? activeTabIdRef.current
     setSaveError(null)
     saveRetryCountRef.current = 0
-    void attemptPersist(activeTabIdRef.current).then((failure) => {
+    void attemptPersist(tabId).then((failure) => {
       if (failure === null) {
         setSaveStatus('saved')
         return
       }
-      handleSaveFailure(activeTabIdRef.current, failure)
+      handleSaveFailure(tabId, failure)
     })
-  }, [attemptPersist, handleSaveFailure])
+  }, [attemptPersist, handleSaveFailure, saveError])
+
+  /**
+   * 用户点击"另存为…"：保存失败时（只读、被占用、权限不足等），把未落盘的内容
+   * 换一个可写的路径保存。原文件保持不动，标签页此后指向新路径。
+   * 只有保存成功才收起失败提示；用户取消对话框时提示保留，避免误以为问题已解决。
+   */
+  const handleSaveErrorSaveAs = useCallback(() => {
+    const tabId = saveError?.tabId
+    if (!tabId) return
+    void saveTabAs(tabId).then((savedPath) => {
+      if (savedPath) {
+        setSaveError(null)
+        setSaveStatus('saved')
+      }
+    })
+  }, [saveError, saveTabAs])
+
+  /** 关闭保存失败提示条：同步复位标题栏的"保存失败"状态，两者保持一致 */
+  const handleDismissSaveError = useCallback(() => {
+    setSaveError(null)
+    setSaveStatus('idle')
+  }, [])
 
   /**
    * 处理提示条上针对"磁盘已被外部修改 / 文件已被删除"的用户选择。
@@ -2951,14 +3005,17 @@ function App() {
       )}
       {saveError && (
         <div className="file-error-banner file-save-error" role="alert">
-          <span>{saveError}</span>
+          <span>{saveError.message}</span>
           <button type="button" className="file-sync-action" onClick={handleRetrySave}>
             重试
+          </button>
+          <button type="button" className="file-sync-action" onClick={handleSaveErrorSaveAs}>
+            另存为…
           </button>
           <button
             type="button"
             className="file-error-dismiss"
-            onClick={() => setSaveError(null)}
+            onClick={handleDismissSaveError}
             aria-label="关闭提示"
             title="关闭提示"
           >

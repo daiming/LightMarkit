@@ -12,10 +12,10 @@
  * 8. 保存失败没有任何提示也不重试；文件被删除没有提示并在下次输入时被重建；
  * 9. 切换视图、新建标签页会重跑"启动恢复"，把激活标签页强行切回旧文件。
  */
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { open } from '@tauri-apps/plugin-dialog'
+import { open, save } from '@tauri-apps/plugin-dialog'
 import { listen } from '@tauri-apps/api/event'
 import { relaunch } from '@tauri-apps/plugin-process'
 import { check, type Update } from '@tauri-apps/plugin-updater'
@@ -435,7 +435,7 @@ describe('App 文件同步与保存', () => {
 
     const banner = await screen.findByRole('alert')
     expect(banner).toHaveTextContent('无法保存')
-    expect(banner).toHaveTextContent('拒绝访问')
+    expect(banner).toHaveTextContent('没有写入权限')
     expect(await screen.findByText('保存失败')).toBeInTheDocument()
 
     // 2 秒后自动重试一次；成功后错误提示与脏点都消失
@@ -591,5 +591,63 @@ describe('App 文件同步与保存', () => {
     expect(fileWrite.mock.invocationCallOrder[0]).toBeLessThan(
       downloadAndInstall.mock.invocationCallOrder[0]
     )
+  })
+
+  it('关闭保存失败提示条后，标题栏的保存失败状态应同步复位', async () => {
+    vi.mocked(fileRead).mockResolvedValue('# Alpha 文档')
+    render(<App />)
+    await openFileViaMenu(pathA, 'Alpha 文档')
+
+    vi.mocked(fileWrite).mockRejectedValue(new Error('Permission denied'))
+    await typeInEditor(' 新增内容')
+
+    const banner = await screen.findByRole('alert')
+    expect(banner).toHaveTextContent('无法保存')
+    expect(await screen.findByText('保存失败')).toBeInTheDocument()
+
+    // 此前只清掉了横幅，标题栏会残留"保存失败"
+    fireEvent.click(within(banner).getByRole('button', { name: '关闭提示' }))
+
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(screen.queryByText('保存失败')).not.toBeInTheDocument()
+  })
+
+  it('保存失败时可从提示条另存为其它位置', async () => {
+    vi.mocked(fileRead).mockResolvedValue('# Alpha 文档')
+    render(<App />)
+    await openFileViaMenu(pathA, 'Alpha 文档')
+
+    // 原路径写入失败（只读、被占用等），标签页里保留着未落盘的修改
+    vi.mocked(fileWrite).mockRejectedValueOnce(new Error('Permission denied'))
+    await typeInEditor(' 新增内容')
+    await screen.findByRole('alert')
+
+    // 另存为新路径后内容落盘，标签页改指向新文件
+    vi.mocked(save).mockResolvedValueOnce(pathB)
+    fireEvent.click(screen.getByRole('button', { name: '另存为…' }))
+
+    await waitFor(() => expect(activeTabText()).toContain('beta.md'))
+    expect(fileWrite).toHaveBeenCalledWith(pathB, expect.any(String))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(screen.queryByText('保存失败')).not.toBeInTheDocument()
+  })
+
+  it('另存为被取消或失败时保留提示与未保存状态', async () => {
+    vi.mocked(fileRead).mockResolvedValue('# Alpha 文档')
+    render(<App />)
+    await openFileViaMenu(pathA, 'Alpha 文档')
+
+    vi.mocked(fileWrite).mockRejectedValue(new Error('Permission denied'))
+    await typeInEditor(' 新增内容')
+    await screen.findByRole('alert')
+
+    // 用户在保存对话框点了取消：不能清掉失败提示，也不能把标签页当已保存处理
+    vi.mocked(save).mockResolvedValueOnce(null)
+    fireEvent.click(screen.getByRole('button', { name: '另存为…' }))
+    await sleep(200)
+
+    expect(activeTabText()).toContain('alpha.md')
+    expect(dirtyDot()).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('无法保存')
   })
 })

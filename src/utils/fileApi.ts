@@ -106,7 +106,9 @@ export function isWriteConflict(error: unknown): boolean {
 /**
  * 把文件操作错误转换成面向用户的说明。
  *
- * Rust 端的两种错误码是程序内部约定，不能直接展示；其它错误（系统错误信息等）原样返回。
+ * Rust 端的两种错误码是程序内部约定，不能直接展示；常见的系统写入错误
+ * （只读 / 被占用 / 磁盘满 / 权限不足）各自给一句说明和可执行的下一步；
+ * 其它错误原样返回，交由调用方拼接展示。
  * @param error invoke 抛出的错误（字符串或 Error）
  * @returns 中文说明或原始错误信息
  */
@@ -119,13 +121,28 @@ export function describeFileError(error: unknown): string {
     return '文件已被删除或移动'
   }
 
-  if (error instanceof Error) {
-    return error.message
+  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : String(error)
+
+  // Windows 的系统错误同时存在中文文案与 "os error N" 两种形态，一并匹配
+  if (/拒绝访问|os error 5\b|permission denied|access is denied/i.test(raw)) {
+    return '没有写入权限：文件可能是只读的，或当前用户无权写入，可尝试另存为其它位置'
   }
 
-  if (typeof error === 'string') {
-    return error
+  if (
+    /os error 32\b|另一个程序正在使用此文件|共享冲突|sharing violation|being used by another process/i.test(
+      raw
+    )
+  ) {
+    return '文件正被其它程序占用，请关闭占用它的程序后重试，或另存为其它位置'
   }
 
-  return String(error)
+  if (/os error 112\b|磁盘空间不足|not enough space|disk full/i.test(raw)) {
+    return '磁盘空间不足，请清理空间后重试，或另存到其它磁盘'
+  }
+
+  if (/os error 13\b|os error 1314\b|权限/i.test(raw)) {
+    return '当前用户没有足够的权限，可尝试另存为其它位置'
+  }
+
+  return raw
 }

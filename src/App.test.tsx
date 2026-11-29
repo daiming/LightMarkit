@@ -10,7 +10,14 @@ import { listen } from '@tauri-apps/api/event'
 import App from './App'
 import { scanFolder } from './utils/folderApi'
 import { openExportedFile } from './utils/exportApi'
-import { fileRead, fileWrite, getCurrentFile, markFrontendReady, setCurrentFile } from './utils/fileApi'
+import {
+  FILE_NOT_FOUND_ERROR,
+  fileRead,
+  fileWrite,
+  getCurrentFile,
+  markFrontendReady,
+  setCurrentFile,
+} from './utils/fileApi'
 import packageInfo from '../package.json'
 
 // Mock Tauri APIs
@@ -233,7 +240,7 @@ describe('App', () => {
     expect(screen.getByTestId('preview-container')).toHaveClass('full-width-preview')
   })
 
-  it('应该同步调整并保存编辑器与预览的字体字号', () => {
+  it('应该同步调整并保存编辑器与预览的字体字号', async () => {
     render(<App />)
 
     fireEvent.click(screen.getByRole('button', { name: '设置' }))
@@ -251,12 +258,15 @@ describe('App', () => {
     fireEvent.change(contentFont, { target: { value: 'serif' } })
     fireEvent.change(contentSize, { target: { value: '20' } })
 
-    const stored = JSON.parse(localStorage.getItem('lightmarkit.app-state.v1') ?? '{}') as {
-      typography?: Record<string, unknown>
-    }
-    expect(stored.typography).toEqual({
-      fontFamily: 'serif',
-      fontSize: 20,
+    // 持久化在启动恢复完成后才首次落盘，属于异步写：等待而不是同步断言
+    await waitFor(() => {
+      const stored = JSON.parse(localStorage.getItem('lightmarkit.app-state.v1') ?? '{}') as {
+        typography?: Record<string, unknown>
+      }
+      expect(stored.typography).toEqual({
+        fontFamily: 'serif',
+        fontSize: 20,
+      })
     })
 
     fireEvent.click(screen.getByRole('button', { name: '设置' }))
@@ -990,5 +1000,100 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: '第二节' }))
 
     expect(scroller.scrollTop).toBe(390)
+  })
+
+  describe('启动恢复', () => {
+    const APP_STATE_KEY = 'lightmarkit.app-state.v1'
+    const savedPath = 'C:\\docs\\alpha.md'
+
+    /** 往 localStorage 写入"上次会话"的状态（等效于上一次正常退出时的落盘结果） */
+    const seedLastSession = () => {
+      localStorage.setItem(
+        APP_STATE_KEY,
+        JSON.stringify({
+          openedFolders: [{ name: 'docs', path: 'C:\\docs', files: [] }],
+          currentFile: savedPath,
+        })
+      )
+    }
+
+    const storedCurrentFile = () => {
+      const stored = JSON.parse(localStorage.getItem(APP_STATE_KEY) ?? '{}') as {
+        currentFile?: string | null
+      }
+      return stored.currentFile
+    }
+
+    it('重启后应恢复上次打开的文档，且持久化状态不再被初始值覆盖', async () => {
+      seedLastSession()
+      vi.mocked(getCurrentFile).mockResolvedValue(null)
+      vi.mocked(fileRead).mockResolvedValue('# Alpha 文档')
+
+      render(<App />)
+
+      // 历史缺陷：挂载时持久化 effect 先把存储里的 currentFile 覆盖成 null，
+      // 恢复逻辑随后只能读到 null，重启后永远回到空白状态
+      await waitFor(() => expect(fileRead).toHaveBeenCalledWith(savedPath))
+      await waitFor(() =>
+        expect(screen.getByTestId('preview-container')).toHaveTextContent('Alpha 文档')
+      )
+
+      // 恢复完成后照常落盘，currentFile 保持为恢复结果而不是 null
+      await waitFor(() => expect(storedCurrentFile()).toBe(savedPath))
+    })
+
+    it('上次文档已被删除时给出提示并回到空状态', async () => {
+      seedLastSession()
+      vi.mocked(fileRead).mockRejectedValue(FILE_NOT_FOUND_ERROR)
+
+      render(<App />)
+
+      const banner = await screen.findByRole('alert')
+      expect(banner).toHaveTextContent('无法恢复上次打开的文件')
+      expect(banner).toHaveTextContent('文件已被删除或移动')
+
+      // 界面仍可正常使用（不白屏、不卡死）；失效路径不再写回存储
+      expect(screen.getByTestId('editor-container')).toBeInTheDocument()
+      await waitFor(() => expect(storedCurrentFile()).toBeNull())
+    })
+
+    it('系统打开请求应优先于启动恢复', async () => {
+      const openFileHandlers: Array<(event: { payload: string }) => void> = []
+      vi.mocked(listen).mockImplementation(async (event, handler) => {
+        if (event === 'open-file-requested') {
+          openFileHandlers.push(handler as unknown as (event: { payload: string }) => void)
+        }
+        return vi.fn()
+      })
+
+      seedLastSession()
+      const systemPath = 'C:\\docs\\beta.md'
+
+      // 恢复流程卡在 getCurrentFile 上，保证系统请求先于恢复的磁盘核对到达
+      let resolveGetCurrentFile: ((value: string | null) => void) | undefined
+      vi.mocked(getCurrentFile).mockReturnValue(
+        new Promise<string | null>((resolve) => {
+          resolveGetCurrentFile = resolve
+        })
+      )
+      vi.mocked(fileRead).mockImplementation(async (filePath) =>
+        filePath === systemPath ? '# Beta 文档' : '# Alpha 文档'
+      )
+
+      render(<App />)
+
+      // 系统请求（文件关联、单实例转发）抢先到达：恢复必须让路
+      openFileHandlers[0]?.({ payload: systemPath })
+      resolveGetCurrentFile?.(null)
+
+      await waitFor(() =>
+        expect(screen.getByTestId('preview-container')).toHaveTextContent('Beta 文档')
+      )
+      // 被系统请求超越的恢复不得再加载旧文档
+      expect(fileRead).toHaveBeenCalledTimes(1)
+      expect(fileRead).toHaveBeenCalledWith(systemPath)
+
+      await waitFor(() => expect(storedCurrentFile()).toBe(systemPath))
+    })
   })
 })
