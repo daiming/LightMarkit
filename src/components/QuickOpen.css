@@ -1,0 +1,113 @@
+/* 快速打开浮层：居中对话框 + 半透明背景。色值全部来自设计令牌。 */
+.quick-open-backdrop {
+  position: fixed;
+  z-index: 3500;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding-top: 96px;
+  background: color-mix(in srgb, #000000 32%, transparent);
+}
+
+.quick-open {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, calc(100vw - 48px));
+  max-height: min(420px, calc(100vh - 160px));
+  overflow: hidden;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 24%);
+}
+
+.quick-open-input {
+  flex: 0 0 auto;
+  padding: 12px 16px;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 14px;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  outline: none;
+}
+
+.quick-open-input::placeholder {
+  color: var(--text-placeholder);
+}
+
+.quick-open-list {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  overflow-y: auto;
+  padding: 4px;
+  list-style: none;
+}
+
+.quick-open-item {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+  padding: 7px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.quick-open-item.active {
+  background: var(--bg-accent-soft);
+}
+
+.quick-open-item-name {
+  flex: 0 0 auto;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.quick-open-item.active .quick-open-item-name {
+  color: var(--accent-deep);
+}
+
+.quick-open-item-path {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-open-empty {
+  padding: 20px 16px;
+  color: var(--text-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.quick-open-hint {
+  flex: 0 0 auto;
+  padding: 8px 16px;
+  color: var(--text-muted);
+  font-size: 12px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.quick-open-hint kbd {
+  padding: 0 4px;
+  margin-right: 2px;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+
+.quick-open-hint kbd + kbd {
+  margin-left: 2px;
+}

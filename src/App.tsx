@@ -12,6 +12,8 @@ import { Preview } from './components/Preview'
 import { FileList, type FolderGroup } from './components/FileList'
 import { Outline } from './components/Outline'
 import { Welcome } from './components/Welcome'
+import { QuickOpen } from './components/QuickOpen'
+import type { OpenableFile } from './utils/fileMatch'
 import {
   addRecentItem,
   clearRecentItems,
@@ -2280,6 +2282,36 @@ function App() {
 
   /** 拖放悬停遮罩：拖入时显示"松开以打开"，离开 / 放下时隐藏 */
   const [isDragOver, setIsDragOver] = useState(false)
+
+  /** 快速打开浮层（Ctrl+P） */
+  const [isQuickOpen, setIsQuickOpen] = useState(false)
+
+  /** 快速打开候选：已打开文件夹的全部 Markdown 文件（含相对路径片段） */
+  const quickOpenFiles: OpenableFile[] = useMemo(() => {
+    const files: OpenableFile[] = []
+    for (const folder of openedFolders) {
+      for (const entry of folder.files) {
+        if (entry.is_dir) continue
+        // 相对路径片段：去掉文件夹前缀与首个分隔符，保留子目录结构
+        const relative = entry.path.startsWith(folder.path)
+          ? entry.path.slice(folder.path.length).replace(/^[\\/]/, '')
+          : entry.name
+        files.push({ path: entry.path, name: entry.name, relativePath: relative })
+      }
+    }
+    return files
+  }, [openedFolders])
+
+  const handleQuickOpenFile = useCallback(
+    (path: string) => {
+      void loadFile(path).catch((error) => {
+        console.error('Failed to open file from quick open:', error)
+        setFileError(`无法打开文件「${getPathBaseName(path)}」`)
+      })
+    },
+    [loadFile]
+  )
+
   useEffect(() => {
     let disposed = false
     let unlisten: (() => void) | undefined
@@ -2966,6 +2998,14 @@ function App() {
         e.preventDefault()
         e.stopPropagation()
         handleNewTab()
+        return
+      }
+
+      // 快速打开（本版用作文件模糊搜索；命令面板日后再定快捷键）
+      if (hasPrimaryModifier && !e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault()
+        e.stopPropagation()
+        setIsQuickOpen((open) => !open)
         return
       }
 
@@ -3859,6 +3899,14 @@ function App() {
           <p className="drag-overlay-hint">松开以打开</p>
           <p className="drag-overlay-sub">支持 Markdown 文件与文件夹</p>
         </div>
+      )}
+      {isQuickOpen && (
+        <QuickOpen
+          files={quickOpenFiles}
+          emptyHint="请先打开文件夹，才能在其中快速查找文件"
+          onClose={() => setIsQuickOpen(false)}
+          onOpen={handleQuickOpenFile}
+        />
       )}
       <main className="app-main">
         {isSettingsPageOpen ? (
