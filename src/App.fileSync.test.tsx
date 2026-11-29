@@ -42,6 +42,7 @@ const windowMocks = {
   destroy: vi.fn(),
   startDragging: vi.fn(),
   onCloseRequested: vi.fn().mockResolvedValue(vi.fn()),
+  onDragDropEvent: vi.fn().mockResolvedValue(vi.fn()),
 }
 
 // Mock Tauri APIs（与 App.test.tsx 保持一致的模拟面）

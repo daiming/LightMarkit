@@ -239,6 +239,33 @@ body,
   height: 100%;
 }
 
+/* 拖放悬停遮罩：覆盖整窗（含标题栏之上），提示"松开以打开" */
+.drag-overlay {
+  position: fixed;
+  z-index: 4000;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  background: color-mix(in srgb, var(--bg-canvas) 82%, transparent);
+  border: 2px dashed var(--accent);
+  pointer-events: none;
+}
+
+.drag-overlay-hint {
+  color: var(--accent-strong);
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.drag-overlay-sub {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
 .app-header {
   position: relative;
   z-index: 100;

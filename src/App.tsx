@@ -32,7 +32,8 @@ import {
   setCurrentFile,
   watchCurrentFile,
 } from './utils/fileApi'
-import { scanFolder } from './utils/folderApi'
+import { scanFolder, classifyPath } from './utils/folderApi'
+import { classifyDropPaths } from './utils/dragDrop'
 import { exportHtml, exportPdf, openExportedFile } from './utils/exportApi'
 import { extractMarkdownOutline, type OutlineItem } from './utils/outline'
 import { renderMarkdownToExportHtml } from './utils/markdownRenderer'
@@ -2242,6 +2243,76 @@ function App() {
     setRecentItems((items) => removeRecentItem(items, item.path))
   }, [])
 
+  /**
+   * 处理拖入的路径：文件夹加入侧栏、Markdown 文件依次打开（激活最后一个）、
+   * 其余文件提示不支持。任何一类失败都继续处理剩余条目。
+   */
+  const handleDroppedPaths = useCallback(
+    async (paths: string[]) => {
+      const outcome = await classifyDropPaths(paths, classifyPath)
+
+      for (const folderPath of outcome.folders) {
+        try {
+          await addFoldersByPaths([folderPath])
+        } catch (error) {
+          console.error('Failed to open dropped folder:', error)
+          setFileError(`无法打开文件夹「${getPathBaseName(folderPath)}」`)
+        }
+      }
+
+      for (const filePath of outcome.markdownFiles) {
+        try {
+          await loadFile(filePath)
+        } catch (error) {
+          console.error('Failed to open dropped file:', error)
+          setFileError(`无法打开文件「${getPathBaseName(filePath)}」`)
+        }
+      }
+
+      if (outcome.unsupported.length > 0) {
+        setFileError(
+          `仅支持 Markdown 文件（.md / .markdown），已忽略 ${outcome.unsupported.length} 个其它条目`
+        )
+      }
+    },
+    [addFoldersByPaths, loadFile]
+  )
+
+  /** 拖放悬停遮罩：拖入时显示"松开以打开"，离开 / 放下时隐藏 */
+  const [isDragOver, setIsDragOver] = useState(false)
+  useEffect(() => {
+    let disposed = false
+    let unlisten: (() => void) | undefined
+
+    void getCurrentWindow()
+      .onDragDropEvent((event) => {
+        if (disposed) {
+          return
+        }
+
+        if (event.payload.type === 'enter' || event.payload.type === 'over') {
+          setIsDragOver(true)
+        } else if (event.payload.type === 'drop') {
+          setIsDragOver(false)
+          void handleDroppedPaths(event.payload.paths)
+        } else {
+          setIsDragOver(false)
+        }
+      })
+      .then((unsubscribe) => {
+        if (disposed) {
+          unsubscribe()
+          return
+        }
+        unlisten = unsubscribe
+      })
+
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [handleDroppedPaths])
+
   /** 设置页：清空最近打开 */
   const handleClearRecentItems = useCallback(() => {
     clearRecentItems()
@@ -3781,6 +3852,12 @@ function App() {
               </button>
             ) : null}
           </section>
+        </div>
+      )}
+      {isDragOver && (
+        <div className="drag-overlay" role="presentation" data-testid="drag-overlay">
+          <p className="drag-overlay-hint">松开以打开</p>
+          <p className="drag-overlay-sub">支持 Markdown 文件与文件夹</p>
         </div>
       )}
       <main className="app-main">

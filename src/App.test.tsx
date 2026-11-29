@@ -47,6 +47,7 @@ vi.mock('@tauri-apps/api/window', () => ({
     destroy: vi.fn(),
     startDragging: vi.fn(),
     onCloseRequested: vi.fn().mockResolvedValue(vi.fn()),
+    onDragDropEvent: vi.fn().mockResolvedValue(vi.fn()),
   })),
 }))
 
@@ -85,6 +86,7 @@ describe('App', () => {
     destroy: vi.fn(),
     startDragging: vi.fn(),
     onCloseRequested: vi.fn().mockResolvedValue(vi.fn()),
+    onDragDropEvent: vi.fn().mockResolvedValue(vi.fn()),
   }
 
   beforeEach(() => {

@@ -46,6 +46,7 @@ describe('App window close behavior', () => {
     destroy: vi.fn(),
     startDragging: vi.fn(),
     onCloseRequested: vi.fn().mockResolvedValue(vi.fn()),
+    onDragDropEvent: vi.fn().mockResolvedValue(vi.fn()),
   }
 
   beforeEach(() => {

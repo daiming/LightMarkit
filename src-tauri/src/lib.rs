@@ -1310,6 +1310,29 @@ fn scan_directory(
     Ok(files)
 }
 
+/// 拖放路径的分类结果（前端据此决定打开文件、加入侧栏还是提示不支持）
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum PathKind {
+    File,
+    Dir,
+    Missing,
+}
+
+/// 分类一个拖放路径：文件 / 文件夹 / 不存在。
+/// 前端无法用纯 JS 判断（WebView 拿到的只是字符串），交给 Rust 端 stat。
+#[tauri::command]
+fn classify_path(path: String) -> PathKind {
+    let path = Path::new(&path);
+    if path.is_dir() {
+        PathKind::Dir
+    } else if path.is_file() {
+        PathKind::File
+    } else {
+        PathKind::Missing
+    }
+}
+
 #[tauri::command]
 async fn scan_folder(folder_path: String) -> Result<Vec<FileInfo>, String> {
     let path = PathBuf::from(&folder_path);
@@ -2262,6 +2285,7 @@ pub fn run() {
             mark_frontend_ready,
             watch_current_file,
             scan_folder,
+            classify_path,
             open_exported_file,
             export_html,
             export_pdf
@@ -2328,6 +2352,23 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classifies_dropped_paths() {
+        let dir = std::env::temp_dir().join("lm-classify-dir-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("note.md");
+        std::fs::write(&file, "# t").unwrap();
+
+        assert_eq!(classify_path(dir.to_string_lossy().into_owned()), PathKind::Dir);
+        assert_eq!(classify_path(file.to_string_lossy().into_owned()), PathKind::File);
+        assert_eq!(
+            classify_path(dir.join("missing.md").to_string_lossy().into_owned()),
+            PathKind::Missing
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn detects_markdown_file_from_launch_arguments() {
