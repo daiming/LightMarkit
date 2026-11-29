@@ -1,10 +1,10 @@
 # LightMarkit
 
-<!-- release-version: 0.6.1 -->
+<!-- release-version: 0.6.2 -->
 
 LightMarkit 是一款基于 Tauri 2、React 和 TypeScript 构建的轻量级桌面 Markdown 编辑器，支持 Windows 和 macOS。
 
-当前稳定版本：[v0.6.1](https://github.com/daiming/LightMarkit/releases/tag/v0.6.1)
+当前稳定版本：[v0.6.2](https://github.com/daiming/LightMarkit/releases/tag/v0.6.2)
 
 ## 功能
 
