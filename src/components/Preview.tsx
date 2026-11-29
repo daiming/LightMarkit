@@ -9,6 +9,7 @@ import {
 import { resolveMarkdownDocLink, type ResolvedDocLink } from '../utils/docLink'
 import { copyTextToClipboard } from '../utils/clipboard'
 import { DiagramViewer } from './DiagramViewer'
+import { PreviewFindBar } from './PreviewFindBar'
 import './Preview.css'
 
 interface PreviewProps {
@@ -58,6 +59,8 @@ export function Preview({
   const [viewingDiagram, setViewingDiagram] = useState<SVGSVGElement | HTMLImageElement | null>(
     null
   )
+  /** 预览查找条（Ctrl+F）是否打开 */
+  const [isFindOpen, setIsFindOpen] = useState(false)
   const renderedHtml = useMemo(
     () => renderMarkdownToHtml(content, { currentFile, softBreak }),
     [content, currentFile, softBreak]
@@ -340,8 +343,23 @@ export function Preview({
       ref={previewRef}
       className={`preview-container ${className}`}
       data-testid="preview-container"
+      onKeyDown={(event) => {
+        // Ctrl+F 打开预览内查找（编辑模式的查找由 CodeMirror 自己处理）
+        if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'f') {
+          event.preventDefault()
+          event.stopPropagation()
+          setIsFindOpen(true)
+        }
+      }}
     >
       <div ref={previewContentRef} className="preview-content" />
+      {isFindOpen && (
+        <PreviewFindBar
+          getRoot={() => previewContentRef.current}
+          contentKey={renderedHtml}
+          onClose={() => setIsFindOpen(false)}
+        />
+      )}
       {viewingDiagram
         ? // 通过 Portal 渲染到 document.body：查看器必须脱离预览面板的祖先层叠上下文，
           // 否则 fixed 遮罩会被 .app-header（z-index: 100）等局部层叠上下文压制，

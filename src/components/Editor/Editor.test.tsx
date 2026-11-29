@@ -509,4 +509,32 @@ describe('Editor', () => {
       expect(lineNumberGutter?.textContent).toContain('3')
     })
   })
+
+  describe('查找面板', () => {
+    it('查找 / 替换面板的界面短语应为中文', async () => {
+      render(<Editor initialValue={'第一行\n第二行'} />)
+
+      // happy-dom 的合成 keydown 不触发 CodeMirror 键位，这里直接断言编辑器状态
+      // 中注册的短语表（面板按钮与提示的文案来源），等价于验证面板为中文
+      const { EditorView } = await import('@codemirror/view')
+      const dom = screen.getByTestId('editor-container').querySelector('.cm-editor')
+      const view = EditorView.findFromDOM(dom as HTMLElement)
+      expect(view).not.toBeNull()
+
+      const { EditorState } = await import('@codemirror/state')
+      // phrases facet 未开启 combine 时返回对象数组，取并集
+      const facetValue = (view as EditorView).state.facet(EditorState.phrases)
+      const phraseList = Array.isArray(facetValue) ? facetValue : [facetValue]
+      const phrases = Object.assign({}, ...phraseList) as Record<string, string>
+
+      expect(phrases.Find).toBe('查找')
+      expect(phrases.Replace).toBe('替换')
+      expect(phrases.next).toBe('下一个')
+      expect(phrases.previous).toBe('上一个')
+      expect(phrases.all).toBe('全部')
+      expect(phrases.close).toBe('关闭')
+      expect(phrases['match case']).toBe('区分大小写')
+      expect(phrases['replace all']).toBe('全部替换')
+    })
+  })
 })

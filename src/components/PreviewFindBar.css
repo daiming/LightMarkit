@@ -1,0 +1,69 @@
+/* 预览查找条：预览容器右上角的浮层。色值全部来自设计令牌。 */
+.preview-find-bar {
+  position: absolute;
+  z-index: 60;
+  top: 10px;
+  right: 18px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 16%);
+}
+
+.preview-find-input {
+  width: 200px;
+  padding: 5px 10px;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  outline: none;
+}
+
+.preview-find-input:focus {
+  border-color: var(--accent);
+}
+
+.preview-find-count {
+  min-width: 84px;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.preview-find-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.preview-find-button:hover:not(:disabled),
+.preview-find-button:focus-visible:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.preview-find-button:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+/* Custom Highlight API 的查找高亮（预览内，不改 DOM） */
+::highlight(preview-find) {
+  background-color: var(--bg-accent-active);
+  color: var(--text-primary);
+}

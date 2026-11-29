@@ -776,3 +776,32 @@
     background: var(--bg-active);
     color: #ffffff;
   }
+
+/* 查找 / 替换面板：此前继承过小字号（11.2px），显式给到 12px 并使用界面字体 */
+.editor-wrapper .cm-panels {
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  background: var(--bg-surface);
+  border-color: var(--border);
+}
+
+.editor-wrapper .cm-panels .cm-textfield {
+  color: var(--text-primary);
+  background: var(--bg-canvas);
+  border-color: var(--border);
+}
+
+.editor-wrapper .cm-panels .cm-button {
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+/* 查找匹配高亮（CodeMirror 搜索面板） */
+.editor-wrapper .cm-searchMatch {
+  background: var(--bg-accent-tint);
+}
+
+.editor-wrapper .cm-searchMatch-selected {
+  background: var(--bg-accent-active);
+}
