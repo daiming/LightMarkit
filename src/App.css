@@ -1203,6 +1203,27 @@ body,
   font-size: 12px;
 }
 
+/* 清空最近打开：次级操作按钮 */
+.settings-clear-button {
+  padding: 6px 14px;
+  color: var(--danger);
+  font: inherit;
+  font-size: 13px;
+  background: none;
+  border: 1px solid var(--danger-border);
+  border-radius: 6px;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.settings-clear-button:hover,
+.settings-clear-button:focus-visible {
+  background: var(--bg-danger);
+  border-color: var(--danger);
+}
+
 .settings-width-card {
   display: grid;
   grid-template-columns: 96px minmax(0, 1fr);

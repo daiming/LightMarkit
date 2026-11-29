@@ -1,0 +1,203 @@
+/* 欢迎页：空状态下的正文区替代视图。色值全部来自设计令牌。 */
+.welcome {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--content-bg);
+}
+
+.welcome-inner {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 28px;
+  width: 100%;
+  max-width: 640px;
+  padding: 56px 48px 40px;
+  margin: 0 auto;
+}
+
+.welcome-hero {
+  text-align: center;
+}
+
+.welcome-title {
+  color: var(--text-primary);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+}
+
+.welcome-tagline {
+  margin-top: 8px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+/* 三个入口卡片 */
+.welcome-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.welcome-action {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+  padding: 18px 12px 14px;
+  color: var(--text-primary);
+  font: inherit;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.welcome-action:hover,
+.welcome-action:focus-visible {
+  background: var(--bg-accent-soft);
+  border-color: var(--accent);
+}
+
+.welcome-action-title {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.welcome-action-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* 最近打开 */
+.welcome-section-title {
+  margin-bottom: 10px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.welcome-recent-empty {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.welcome-recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.welcome-recent-row {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+}
+
+.welcome-recent-item {
+  display: inline-flex;
+  flex: 1;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  min-height: 36px;
+  padding: 4px 10px;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.welcome-recent-item:hover,
+.welcome-recent-item:focus-visible {
+  background: var(--bg-hover);
+}
+
+.welcome-recent-kind {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  background: var(--bg-subtle);
+  border-radius: 3px;
+}
+
+.welcome-recent-kind.is-folder {
+  color: var(--accent-strong);
+  background: var(--bg-accent-soft);
+}
+
+.welcome-recent-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.welcome-recent-remove {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  color: var(--text-muted);
+  font-size: 14px;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.welcome-recent-remove:hover,
+.welcome-recent-remove:focus-visible {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+/* 底部：拖放提示与快捷键 */
+.welcome-footer {
+  margin-top: auto;
+  text-align: center;
+}
+
+.welcome-drop-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.welcome-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: center;
+  margin-top: 12px;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  list-style: none;
+}
+
+.welcome-shortcuts kbd {
+  padding: 1px 5px;
+  margin-right: 2px;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 3px;
+}

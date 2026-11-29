@@ -112,7 +112,8 @@ describe('App', () => {
 
   it('不应该在顶部栏渲染应用标题', () => {
     render(<App />)
-    expect(screen.queryByRole('heading', { name: 'LightMarkit' })).not.toBeInTheDocument()
+    const header = screen.getByRole('banner')
+    expect(within(header).queryByRole('heading', { name: 'LightMarkit' })).not.toBeInTheDocument()
   })
 
   it('不应该在顶部栏渲染应用副标题', () => {
@@ -122,11 +123,15 @@ describe('App', () => {
 
   it('应该渲染编辑器组件', () => {
     render(<App />)
+    // 空白状态显示欢迎页：Ctrl+N 新建未命名文档后进入编辑器
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true })
     expect(screen.getByTestId('editor-container')).toBeInTheDocument()
   })
 
   it('应该默认打开空白文档', () => {
     render(<App />)
+    // 空白状态显示欢迎页：Ctrl+N 新建未命名文档后进入编辑器
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true })
     const container = screen.getByTestId('editor-container')
     expect(container.textContent).not.toContain('Welcome to LightMarkit')
   })
@@ -211,6 +216,8 @@ describe('App', () => {
 
   it('应该通过独立设置页分别设置预览与编辑器的宽度', async () => {
     render(<App />)
+    // 空白状态显示欢迎页：Ctrl+N 新建未命名文档后进入编辑器
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true })
 
     // 默认值：编辑器铺满（沿用既有行为），预览使用阅读宽度
     expect(screen.getByTestId('editor-container')).toHaveClass('full-width-editor')
@@ -252,6 +259,8 @@ describe('App', () => {
 
   it('应该同步调整并保存编辑器与预览的字体字号', async () => {
     render(<App />)
+    // 空白状态显示欢迎页：Ctrl+N 新建未命名文档后进入编辑器
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true })
 
     fireEvent.click(screen.getByRole('button', { name: '设置' }))
 
@@ -303,12 +312,15 @@ describe('App', () => {
     localStorage.setItem('lightmarkit.app-state.v1', JSON.stringify({ isEditorFullWidth: false }))
 
     render(<App />)
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true })
 
     expect(screen.getByTestId('editor-container')).toHaveClass('full-width-editor')
   })
 
   it('应该始终显示大纲且显隐按钮只切换偏好', () => {
     render(<App />)
+    // 空白状态显示欢迎页：Ctrl+N 新建未命名文档后进入编辑器
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true })
 
     expect(screen.getByLabelText('文档大纲为空')).toBeInTheDocument()
     // 大纲开关是标题栏上的"大纲"按钮（aria-pressed 表状态），不再是菜单项
@@ -320,6 +332,7 @@ describe('App', () => {
     // 模拟窄窗口（低于大纲折叠阈值 1100px）
     window.innerWidth = 800
     render(<App />)
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true })
 
     expect(screen.queryByLabelText('文档大纲为空')).not.toBeInTheDocument()
 
@@ -372,6 +385,8 @@ describe('App', () => {
   it('应该在设置右边提供逐步撤销按钮', async () => {
     const user = userEvent.setup()
     render(<App />)
+    // 空白状态显示欢迎页：Ctrl+N 新建未命名文档后进入编辑器
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true })
 
     const undoButton = screen.getByRole('button', { name: '撤销' })
     const settingsButton = screen.getByRole('button', { name: '设置' })
@@ -582,6 +597,7 @@ describe('App', () => {
     })
 
     render(<App />)
+    fireEvent.keyDown(window, { key: 'n', metaKey: true })
 
     fireEvent.keyDown(window, { key: 'e', metaKey: true })
     expect(screen.getByTestId('preview-container')).toBeInTheDocument()
@@ -774,17 +790,20 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '打开文件夹' }))
 
     await waitFor(() => {
-      expect(screen.getByText('方案')).toBeInTheDocument()
-      expect(screen.getByText('升级技术方案.md')).toBeInTheDocument()
+      const sidebar = document.querySelector('.file-sidebar') as HTMLElement
+      // 欢迎页最近列表也可能出现同名条目，这里只断言文件树中存在
+      expect(within(sidebar).getAllByText('方案').length).toBeGreaterThan(0)
+      expect(within(sidebar).getAllByText('升级技术方案.md').length).toBeGreaterThan(0)
     })
 
     fireEvent.click(screen.getByRole('button', { name: '文件' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '打开文件夹' }))
 
     await waitFor(() => {
-      expect(screen.getByText('方案')).toBeInTheDocument()
-      expect(screen.getByText('归档')).toBeInTheDocument()
-      expect(screen.getByText('会议记录.md')).toBeInTheDocument()
+      const sidebar = document.querySelector('.file-sidebar') as HTMLElement
+      expect(within(sidebar).getAllByText('方案').length).toBeGreaterThan(0)
+      expect(within(sidebar).getAllByText('归档').length).toBeGreaterThan(0)
+      expect(within(sidebar).getAllByText('会议记录.md').length).toBeGreaterThan(0)
     })
     expect(open).toHaveBeenCalledWith(expect.objectContaining({ directory: true, multiple: true }))
   })
@@ -903,6 +922,7 @@ describe('App', () => {
 
   it('应该默认为纯 Markdown 源码编辑模式', () => {
     render(<App />)
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true })
     expect(screen.getByTestId('editor-container')).toHaveClass('source-editor')
     expect(screen.getByTestId('editor-container')).not.toHaveClass('wysiwyg-editor')
     expect(screen.queryByTestId('preview-container')).not.toBeInTheDocument()
@@ -910,6 +930,7 @@ describe('App', () => {
 
   it('应该在标题栏设置按钮后提供带快捷键提示的编辑预览切换入口', () => {
     render(<App />)
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true })
 
     const previewButton = screen.getByRole('button', { name: '切换到预览' })
     expect(previewButton).toHaveTextContent('预览')
@@ -948,6 +969,7 @@ describe('App', () => {
 
   it('应该通过 Ctrl+E 切换视图模式', () => {
     render(<App />)
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true })
 
     // 初始（空白文档）为源码编辑模式
     expect(screen.getByTestId('editor-container')).toBeInTheDocument()
@@ -1096,8 +1118,8 @@ describe('App', () => {
       expect(banner).toHaveTextContent('无法恢复上次打开的文件')
       expect(banner).toHaveTextContent('文件已被删除或移动')
 
-      // 界面仍可正常使用（不白屏、不卡死）；失效路径不再写回存储
-      expect(screen.getByTestId('editor-container')).toBeInTheDocument()
+      // 界面仍可正常使用（回到欢迎页空状态）；失效路径不再写回存储
+      expect(screen.getByTestId('welcome-page')).toBeInTheDocument()
       await waitFor(() => expect(storedCurrentFile()).toBeNull())
     })
 

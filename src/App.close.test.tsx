@@ -119,6 +119,8 @@ describe('App window close behavior', () => {
     const user = userEvent.setup()
 
     render(<App />)
+    // 空白状态显示欢迎页：Ctrl+N 新建未命名文档后才能输入并关闭
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true })
 
     const editorElement = screen.getByTestId('editor-container').querySelector('.cm-content')
     expect(editorElement).toBeInTheDocument()
@@ -141,6 +143,8 @@ describe('App window close behavior', () => {
     const user = userEvent.setup()
 
     render(<App />)
+    // 空白状态显示欢迎页：Ctrl+N 新建未命名文档后才能输入并关闭
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true })
 
     const editorElement = screen.getByTestId('editor-container').querySelector('.cm-content')
     expect(editorElement).toBeInTheDocument()

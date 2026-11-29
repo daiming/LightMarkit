@@ -505,7 +505,8 @@ describe('App 文件同步与保存', () => {
     fireEvent.click(screen.getByRole('button', { name: '关闭 alpha.md' }))
 
     await waitFor(() => expect(releaseFile).toHaveBeenCalledWith(pathA))
-    expect(activeTabText()).toContain('未命名文档')
+    // 关闭最后一个文件标签页后进入欢迎页空状态（标签栏随内容区一起收起）
+    expect(screen.getByTestId('welcome-page')).toBeInTheDocument()
   })
 
   it('当前文件被外部删除时应提示用户，期间不自动重建，选择后才重新创建', async () => {

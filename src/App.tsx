@@ -11,6 +11,14 @@ import Editor from './components/Editor'
 import { Preview } from './components/Preview'
 import { FileList, type FolderGroup } from './components/FileList'
 import { Outline } from './components/Outline'
+import { Welcome } from './components/Welcome'
+import {
+  addRecentItem,
+  clearRecentItems,
+  loadRecentItems,
+  removeRecentItem,
+  type RecentItem,
+} from './utils/recentStorage'
 import {
   describeFileError,
   fileNeedsReload,
@@ -468,6 +476,7 @@ interface SettingsPageProps {
   onPreviewWidthChange: (fullWidth: boolean) => void
   onTypographyChange: (preferences: Partial<TypographyPreferences>) => void
   onThemeChange: (theme: ThemePreference) => void
+  onClearRecent: () => void
   onOpenRepository: () => void
   onCheckForUpdates: () => void
   onInstallUpdate: () => void
@@ -496,6 +505,7 @@ function SettingsPage({
   onPreviewWidthChange,
   onTypographyChange,
   onThemeChange,
+  onClearRecent,
   onOpenRepository,
   onCheckForUpdates,
   onInstallUpdate,
@@ -623,6 +633,15 @@ function SettingsPage({
                 ))}
               </div>
               <p className="settings-width-caption">编辑器：撰写与修改源码时的宽度。</p>
+            </div>
+            <div className="settings-card">
+              <div className="settings-card-heading">
+                <h3>最近打开</h3>
+                <p>清空欢迎页展示的最近打开记录，不影响任何文件。</p>
+              </div>
+              <button type="button" className="settings-clear-button" onClick={onClearRecent}>
+                清空最近打开
+              </button>
             </div>
             <div className="settings-card settings-typography-card">
               <div className="settings-card-heading">
@@ -855,6 +874,8 @@ function App() {
   const [activeTabId, setActiveTabId] = useState('tab-initial')
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle')
   const [exportStatus, setExportStatus] = useState<OperationStatus>({ state: 'idle' })
+  /** 最近打开（欢迎页展示；打开文件/文件夹成功时记录） */
+  const [recentItems, setRecentItems] = useState<RecentItem[]>(loadRecentItems)
   const [openedFolders, setOpenedFolders] = useState<FolderGroup[]>(() => {
     try {
       const raw = localStorage.getItem(APP_STATE_STORAGE_KEY)
@@ -1779,6 +1800,11 @@ function App() {
     setCurrentFilePath(filePath)
     setViewMode('preview')
     setFileError(null)
+
+    // 打开成功即记入"最近打开"（欢迎页展示）；重复打开同一路径会置顶刷新
+    setRecentItems((items) =>
+      addRecentItem(items, { type: 'file', path: filePath, name: getPathBaseName(filePath) })
+    )
   }, [captureActiveTabPosition, refreshTabIfStale, switchToTab])
 
   // 打开文件
@@ -1804,6 +1830,45 @@ function App() {
   }, [loadFile])
 
   // 打开文件夹
+  /**
+   * 把若干文件夹扫描后加入侧栏（对话框选择、欢迎页最近记录、拖放共用）。
+   * 成功加入的文件夹记入"最近打开"。
+   */
+  const addFoldersByPaths = useCallback(async (folderPaths: string[]) => {
+    const scannedFolders = await Promise.all(
+      folderPaths.map(async (folderPath) => {
+        const files = await scanFolder(folderPath)
+        return {
+          name: getPathBaseName(folderPath),
+          path: folderPath,
+          files,
+        }
+      })
+    )
+
+    setOpenedFolders((folders) => {
+      const nextFolders = [...folders]
+
+      scannedFolders.forEach((folder) => {
+        const existingIndex = nextFolders.findIndex((item) => item.path === folder.path)
+
+        if (existingIndex >= 0) {
+          nextFolders[existingIndex] = folder
+        } else {
+          nextFolders.push(folder)
+        }
+      })
+
+      return nextFolders
+    })
+
+    scannedFolders.forEach((folder) => {
+      setRecentItems((items) =>
+        addRecentItem(items, { type: 'folder', path: folder.path, name: folder.name })
+      )
+    })
+  }, [])
+
   const handleOpenFolder = useCallback(async () => {
     try {
       const selected = await open({
@@ -1817,40 +1882,13 @@ function App() {
       )
 
       if (selectedFolders.length > 0) {
-        const scannedFolders = await Promise.all(
-          selectedFolders.map(async (folderPath) => {
-            const files = await scanFolder(folderPath)
-            return {
-              name: getPathBaseName(folderPath),
-              path: folderPath,
-              files,
-            }
-          })
-        )
-
-        setOpenedFolders((folders) => {
-          const nextFolders = [...folders]
-
-          scannedFolders.forEach((folder) => {
-            const existingIndex = nextFolders.findIndex((item) => item.path === folder.path)
-
-            if (existingIndex >= 0) {
-              nextFolders[existingIndex] = folder
-            } else {
-              nextFolders.push(folder)
-            }
-          })
-
-          return nextFolders
-        })
-
-        console.log('Folders opened:', scannedFolders)
+        await addFoldersByPaths(selectedFolders)
       }
     } catch (error) {
       console.error('Failed to open folder:', error)
       setFileError(`无法打开文件夹：${getErrorMessage(error)}`)
     }
-  }, [])
+  }, [addFoldersByPaths])
 
   // 从文件列表选择文件
   const handleFileSelect = useCallback(
@@ -2172,6 +2210,42 @@ function App() {
 
   const handleFolderClose = useCallback((folderPath: string) => {
     setOpenedFolders((folders) => folders.filter((folder) => folder.path !== folderPath))
+  }, [])
+
+  /**
+   * 没有任何实际内容的未命名文档 = 欢迎页状态：
+   * 首次启动、关闭全部标签页、恢复失败回到空状态。
+   */
+  const showWelcome =
+    tabs.length === 1 && tabs[0].filePath === null && tabs[0].content === ''
+
+  /** 欢迎页：点击一条最近记录。目标已失效时移除该条并提示 */
+  const handleOpenRecentItem = useCallback(
+    async (item: RecentItem) => {
+      try {
+        if (item.type === 'file') {
+          await loadFile(item.path)
+        } else {
+          await addFoldersByPaths([item.path])
+        }
+      } catch (error) {
+        console.error('Failed to open recent item:', error)
+        setRecentItems((items) => removeRecentItem(items, item.path))
+        setFileError(`无法打开「${item.name}」，已从最近列表移除`)
+      }
+    },
+    [addFoldersByPaths, loadFile]
+  )
+
+  /** 欢迎页：移除单条最近记录 */
+  const handleRemoveRecentItem = useCallback((item: RecentItem) => {
+    setRecentItems((items) => removeRecentItem(items, item.path))
+  }, [])
+
+  /** 设置页：清空最近打开 */
+  const handleClearRecentItems = useCallback(() => {
+    clearRecentItems()
+    setRecentItems([])
   }, [])
 
   const handleSidebarResizeStart = useCallback(
@@ -2813,6 +2887,15 @@ function App() {
       if (hasPrimaryModifier && !e.shiftKey && e.key.toLowerCase() === 'o') {
         e.preventDefault()
         handleOpenFile()
+        return
+      }
+
+      // 新建文档快捷键（欢迎页与工具栏入口一致）
+      if (hasPrimaryModifier && e.key.toLowerCase() === 'n') {
+        e.preventDefault()
+        e.stopPropagation()
+        handleNewTab()
+        return
       }
 
       // 保存文件快捷键
@@ -2845,6 +2928,7 @@ function App() {
     adjustContentFontSize,
     handleNavDocBack,
     handleNavDocForward,
+    handleNewTab,
     handleOpenFile,
     handleOpenFolder,
     handleSaveFile,
@@ -3714,6 +3798,7 @@ function App() {
               setTypographyPreferences((current) => ({ ...current, ...preferences }))
             }
             onThemeChange={setThemePreference}
+            onClearRecent={handleClearRecentItems}
             onOpenRepository={() => void openUrl(REPOSITORY_URL)}
             onCheckForUpdates={() => void handleCheckForUpdates()}
             onInstallUpdate={() => void handleInstallUpdate()}
@@ -3751,6 +3836,18 @@ function App() {
               </aside>
             )}
             <div className={`editor-preview-container mode-${viewMode}`}>
+              {showWelcome ? (
+                <Welcome
+                  recentItems={recentItems}
+                  isMacOS={isMacOS}
+                  onOpenFile={handleOpenFile}
+                  onOpenFolder={handleOpenFolder}
+                  onNewDocument={handleNewTab}
+                  onOpenRecent={(item) => void handleOpenRecentItem(item)}
+                  onRemoveRecent={handleRemoveRecentItem}
+                />
+              ) : (
+                <>
                 {/* 标签栏横跨内容区整行（位于大纲之上），不再被大纲栏截断 */}
                 <div className="document-tabs" role="tablist" aria-label="打开的文档">
                   <div ref={tabViewportRef} className="document-tabs-viewport">
@@ -3925,6 +4022,8 @@ function App() {
               </aside>
               )}
                 </div>
+                </>
+              )}
             </div>
           </div>
         )}
