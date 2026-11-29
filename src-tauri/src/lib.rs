@@ -1542,6 +1542,19 @@ table {
     overflow: auto;
     page-break-inside: auto;
 }
+/* 渲染器给每个表格包了 .table-wrapper：打印纸张没有滚动条，容器仅作溢出兜底；
+   单元格按词折行（不逐字断开），宽表保持可读且不裁切内容 */
+.table-wrapper {
+    width: 100%;
+    overflow-x: auto;
+}
+.table-wrapper table {
+    margin-bottom: 0;
+}
+.table-wrapper th, .table-wrapper td {
+    word-break: normal;
+    overflow-wrap: normal;
+}
 table th, table td {
     padding: 6px 13px;
     border: 1px solid #dddddd;

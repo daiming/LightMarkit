@@ -868,6 +868,18 @@ md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
 }
 
 /**
+ * 宽表容器：给每个表格包一层可横向滚动的容器。
+ *
+ * 多列表格（如 8 列的接口文档）此前被压进正文宽度，单元格逐字折行；
+ * 由容器承担溢出滚动后，单元格可以保持单行显示。样式分工：
+ * - 预览（Preview.css）：容器横向滚动 + 单元格不折行；
+ * - 导出（lib.rs 的 EXPORT_DOCUMENT_STYLE）：打印纸张没有滚动条，
+ *   容器仅保留溢出兜底，单元格按词折行（不逐字断开），保证可读与完整。
+ */
+md.renderer.rules.table_open = () => '<div class="table-wrapper">\n<table>\n'
+md.renderer.rules.table_close = () => '</table>\n</div>\n'
+
+/**
  * 渲染结果 LRU 缓存：切换文档回到已看过的内容时跳过 markdown-it + hljs
  * 的全文同步渲染（预览面板随 Tab 激活重挂载，此前每次切换都要整篇重渲，
  * 是切换卡顿的主要来源之一）。
@@ -1001,6 +1013,16 @@ export async function renderMermaidDiagrams(root: ParentNode): Promise<void> {
       curve: 'basis',
       // 图整体适配容器宽度，不出现横向滚动条；
       // 多分组场景由 subgraph 并列 + 各自向下展开保证可读性
+      useMaxWidth: true,
+    },
+    sequence: {
+      // 时序图整体仍适配容器宽度，但文字基准加大一档：窄栏（如三栏布局）
+      // 下 useMaxWidth 的等比压缩会把默认 14–16px 的文字压到难以辨认，
+      // 提高基准后压缩结果仍能保持在可读字号（约 12px 以上）
+      actorFontSize: 20,
+      actorFontWeight: 600,
+      noteFontSize: 17,
+      messageFontSize: 17,
       useMaxWidth: true,
     },
   })

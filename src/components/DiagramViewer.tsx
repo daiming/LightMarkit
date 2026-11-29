@@ -1,9 +1,10 @@
 /**
  * 图表查看器（DiagramViewer）
  *
- * 用途：以全窗口弹窗方式无损放大查看 Mermaid 图表（流程图、序列图等）。
+ * 用途：以全窗口弹窗方式放大查看 Mermaid 图表（流程图、序列图等）与文档图片。
  * Mermaid 渲染产物是 SVG 矢量图，缩放天然无损，因此本组件只做
- * translate + scale 变换并克隆现有 SVG 节点，不重新渲染图表。
+ * translate + scale 变换并克隆现有 SVG 节点，不重新渲染图表；
+ * 文档图片（位图）按同样机制放大，清晰度受图片原始分辨率限制。
  *
  * 交互约定：
  * - 滚轮缩放（以鼠标位置为中心），范围 20%–800%；
@@ -16,9 +17,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import './DiagramViewer.css'
 
+/** 可在查看器中展示的内容：Mermaid 渲染出的 SVG，或预览里的文档图片 */
+type ViewableDiagram = SVGSVGElement | HTMLImageElement
+
 interface DiagramViewerProps {
-  /** 预览中已渲染完成的 Mermaid SVG 节点（组件内部克隆，不修改原节点） */
-  svg: SVGSVGElement
+  /** 预览中已渲染完成的目标节点（组件内部克隆，不修改原节点） */
+  diagram: ViewableDiagram
   /** 关闭查看器回调 */
   onClose: () => null | void
 }
@@ -54,12 +58,20 @@ function clampScale(scale: number): number {
 }
 
 /**
- * 读取 SVG 的原始（未缩放）尺寸。
- * 优先使用 viewBox（Mermaid 一定输出），否则回退到 width/height 属性，
- * 都没有时使用兜底尺寸（例如测试环境中手工构造的 SVG）。
+ * 读取图表的原始（未缩放）尺寸。
+ * SVG 优先使用 viewBox（Mermaid 一定输出），否则回退到 width/height 属性；
+ * 位图图片使用 naturalWidth/naturalHeight（解码后的真实像素）。
+ * 都没有时使用兜底尺寸（例如测试环境中手工构造的节点）。
  */
-function readDiagramSize(svg: SVGSVGElement): { width: number; height: number } {
-  const viewBox = svg.getAttribute('viewBox')
+function readDiagramSize(diagram: ViewableDiagram): { width: number; height: number } {
+  if (diagram instanceof HTMLImageElement) {
+    return {
+      width: diagram.naturalWidth > 0 ? diagram.naturalWidth : FALLBACK_SIZE.width,
+      height: diagram.naturalHeight > 0 ? diagram.naturalHeight : FALLBACK_SIZE.height,
+    }
+  }
+
+  const viewBox = diagram.getAttribute('viewBox')
 
   if (viewBox) {
     const parts = viewBox.trim().split(/[\s,]+/).map(Number)
@@ -69,8 +81,8 @@ function readDiagramSize(svg: SVGSVGElement): { width: number; height: number } 
     }
   }
 
-  const width = parseFloat(svg.getAttribute('width') ?? '')
-  const height = parseFloat(svg.getAttribute('height') ?? '')
+  const width = parseFloat(diagram.getAttribute('width') ?? '')
+  const height = parseFloat(diagram.getAttribute('height') ?? '')
 
   return {
     width: Number.isFinite(width) && width > 0 ? width : FALLBACK_SIZE.width,
@@ -78,7 +90,7 @@ function readDiagramSize(svg: SVGSVGElement): { width: number; height: number } 
   }
 }
 
-export function DiagramViewer({ svg, onClose }: DiagramViewerProps) {
+export function DiagramViewer({ diagram, onClose }: DiagramViewerProps) {
   const [transform, setTransform] = useState<DiagramTransform>({ scale: 1, x: 0, y: 0 })
   const dialogRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -185,8 +197,9 @@ export function DiagramViewer({ svg, onClose }: DiagramViewerProps) {
       return
     }
 
-    const clone = svg.cloneNode(true) as SVGSVGElement
-    const size = readDiagramSize(clone)
+    const clone = diagram.cloneNode(true) as ViewableDiagram
+    // 尺寸从原节点读取：克隆节点不携带 naturalWidth/naturalHeight 这类运行时属性
+    const size = readDiagramSize(diagram)
 
     diagramSizeRef.current = size
     clone.style.maxWidth = ''
@@ -199,7 +212,7 @@ export function DiagramViewer({ svg, onClose }: DiagramViewerProps) {
     return () => {
       clone.remove()
     }
-  }, [svg, fitToWindow])
+  }, [diagram, fitToWindow])
 
   /**
    * 缩放倍率变化时同步宿主 div 的布局尺寸。

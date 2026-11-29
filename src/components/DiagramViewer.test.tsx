@@ -11,7 +11,7 @@ function createTestSvg(): SVGSVGElement {
 
 describe('DiagramViewer', () => {
   it('应该渲染对话框并按原始尺寸承载克隆的 SVG', () => {
-    render(<DiagramViewer svg={createTestSvg()} onClose={() => {}} />)
+    render(<DiagramViewer diagram={createTestSvg()} onClose={() => {}} />)
 
     expect(screen.getByRole('dialog', { name: '图表查看器' })).toBeInTheDocument()
 
@@ -28,7 +28,7 @@ describe('DiagramViewer', () => {
 
   it('点击关闭按钮应调用 onClose', () => {
     const onClose = vi.fn()
-    render(<DiagramViewer svg={createTestSvg()} onClose={onClose} />)
+    render(<DiagramViewer diagram={createTestSvg()} onClose={onClose} />)
 
     fireEvent.click(screen.getByRole('button', { name: '关闭查看器' }))
 
@@ -37,7 +37,7 @@ describe('DiagramViewer', () => {
 
   it('按下 ESC 应调用 onClose', () => {
     const onClose = vi.fn()
-    render(<DiagramViewer svg={createTestSvg()} onClose={onClose} />)
+    render(<DiagramViewer diagram={createTestSvg()} onClose={onClose} />)
 
     fireEvent.keyDown(window, { key: 'Escape' })
 
@@ -45,7 +45,7 @@ describe('DiagramViewer', () => {
   })
 
   it('放大/缩小按钮应按步长更新缩放百分比，100% 按钮应恢复', () => {
-    render(<DiagramViewer svg={createTestSvg()} onClose={() => {}} />)
+    render(<DiagramViewer diagram={createTestSvg()} onClose={() => {}} />)
 
     const scaleLabel = screen.getByTestId('diagram-viewer-scale')
 
@@ -66,7 +66,7 @@ describe('DiagramViewer', () => {
   })
 
   it('缩放应通过布局尺寸驱动 SVG（矢量高清缩放），而非 transform 拉伸', () => {
-    render(<DiagramViewer svg={createTestSvg()} onClose={() => {}} />)
+    render(<DiagramViewer diagram={createTestSvg()} onClose={() => {}} />)
 
     const host = document.querySelector('.diagram-viewer-svg-host') as HTMLElement
     const layer = document.querySelector('.diagram-viewer-layer') as HTMLElement
@@ -84,7 +84,7 @@ describe('DiagramViewer', () => {
   })
 
   it('拖拽舞台应平移图层，缩放倍率保持不变', () => {
-    render(<DiagramViewer svg={createTestSvg()} onClose={() => {}} />)
+    render(<DiagramViewer diagram={createTestSvg()} onClose={() => {}} />)
 
     const stage = document.querySelector('.diagram-viewer-stage') as HTMLElement
     const layer = document.querySelector('.diagram-viewer-layer') as HTMLElement
@@ -103,7 +103,7 @@ describe('DiagramViewer', () => {
 
   it('卸载后应清理 DOM 与键盘监听', () => {
     const onClose = vi.fn()
-    const { unmount } = render(<DiagramViewer svg={createTestSvg()} onClose={onClose} />)
+    const { unmount } = render(<DiagramViewer diagram={createTestSvg()} onClose={onClose} />)
 
     unmount()
 
@@ -112,5 +112,22 @@ describe('DiagramViewer', () => {
     fireEvent.keyDown(window, { key: 'Escape' })
 
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('查看文档图片时按 naturalWidth/naturalHeight 承载克隆的图片', () => {
+    const image = document.createElement('img')
+    Object.defineProperty(image, 'naturalWidth', { value: 640 })
+    Object.defineProperty(image, 'naturalHeight', { value: 480 })
+
+    render(<DiagramViewer diagram={image} onClose={() => {}} />)
+
+    const host = document.querySelector('.diagram-viewer-svg-host') as HTMLElement
+    const clonedImage = host.querySelector('img')
+
+    expect(clonedImage).not.toBeNull()
+    expect(clonedImage).toHaveAttribute('width', '100%')
+    expect(clonedImage).toHaveAttribute('height', '100%')
+    expect(host.style.width).toBe('640px')
+    expect(host.style.height).toBe('480px')
   })
 })

@@ -38,8 +38,10 @@ export function Preview({
   const previewRef = useRef<HTMLDivElement>(null)
   const previewContentRef = useRef<HTMLDivElement>(null)
   const collapsedCodeBlocksRef = useRef<Map<string, Set<string>>>(new Map())
-  // 双击 Mermaid 图表后打开的全窗口查看器所对应的 SVG 节点；null 表示查看器关闭
-  const [viewingDiagram, setViewingDiagram] = useState<SVGSVGElement | null>(null)
+  // 查看器当前展示的节点：双击 Mermaid 图表（SVG）或单击文档图片（img）；null 表示关闭
+  const [viewingDiagram, setViewingDiagram] = useState<SVGSVGElement | HTMLImageElement | null>(
+    null
+  )
   const renderedHtml = useMemo(
     () => renderMarkdownToHtml(content, { currentFile, softBreak }),
     [content, currentFile, softBreak]
@@ -145,6 +147,26 @@ export function Preview({
 
     root.addEventListener('dblclick', handleDiagramDoubleClick)
 
+    // 单击文档图片打开查看器（复用图表查看器的缩放与平移）。
+    // 链接内的图片不触发：点击语义优先跟随链接
+    const handleImageClick = (event: MouseEvent) => {
+      const target = event.target
+
+      if (!(target instanceof Element)) {
+        return
+      }
+
+      const image = target.closest('img')
+
+      if (!image || !root.contains(image) || image.closest('a')) {
+        return
+      }
+
+      setViewingDiagram(image)
+    }
+
+    root.addEventListener('click', handleImageClick)
+
     const documentKey = currentFile ?? '__untitled__'
     const collapsedBlockKeys = collapsedCodeBlocksRef.current.get(documentKey) ?? new Set<string>()
     const feedbackTimers: number[] = []
@@ -249,6 +271,7 @@ export function Preview({
     return () => {
       feedbackTimers.forEach((timer) => window.clearTimeout(timer))
       root.removeEventListener('dblclick', handleDiagramDoubleClick)
+      root.removeEventListener('click', handleImageClick)
     }
   }, [renderedHtml, currentFile])
 
@@ -265,7 +288,7 @@ export function Preview({
           // 导致标题栏悬浮在遮罩之上；挂到 body 后 z-index 3000 在文档根层级生效，
           // 可完整覆盖整个窗口（含标题栏与设置页之上的层叠）
           createPortal(
-            <DiagramViewer svg={viewingDiagram} onClose={() => setViewingDiagram(null)} />,
+            <DiagramViewer diagram={viewingDiagram} onClose={() => setViewingDiagram(null)} />,
             document.body
           )
         : null}

@@ -635,6 +635,27 @@
   border-collapse: collapse;
 }
 
+/*
+ * 宽表容器：渲染器给每个表格包了一层 .table-wrapper。
+ * 溢出由容器横向滚动，单元格保持单行不逐字折行；
+ * 窄表格仍以 width:100% 占满正文宽度。
+ */
+.preview-container .table-wrapper {
+  width: 100%;
+  margin-bottom: 1em;
+  overflow-x: auto;
+}
+
+.preview-container .table-wrapper table {
+  margin-bottom: 0;
+}
+
+.preview-container .table-wrapper th,
+.preview-container .table-wrapper td {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
 .preview-container table th,
 .preview-container table td {
   padding: 6px 13px;
@@ -670,6 +691,8 @@
   background-color: #ffffff;
   border: 1px solid #dddddd;
   border-radius: 6px;
+  /* 单击图片可放大查看，用指针提示这一交互 */
+  cursor: zoom-in;
 }
 
 .preview-container .mermaid {

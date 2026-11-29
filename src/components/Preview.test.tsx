@@ -467,4 +467,48 @@ function hello() {
 
     expect(screen.queryByRole('dialog', { name: '图表查看器' })).not.toBeInTheDocument()
   })
+
+  it('单击文档图片应打开查看器，ESC 应关闭', async () => {
+    const { container } = render(<Preview content={'![示意图](https://example.com/demo.png)'} />)
+
+    const image = container.querySelector('img')
+    expect(image).not.toBeNull()
+
+    fireEvent.click(image as HTMLElement)
+
+    const dialog = await screen.findByRole('dialog', { name: '图表查看器' })
+    expect(dialog).toBeInTheDocument()
+    // 查看器内应注入克隆的图片节点
+    expect(document.querySelector('.diagram-viewer-svg-host img')).not.toBeNull()
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '图表查看器' })).not.toBeInTheDocument()
+    })
+  })
+
+  it('链接内的图片单击应跟随链接语义，不打开查看器', () => {
+    const { container } = render(
+      <Preview content={'[![示意图](https://example.com/demo.png)](https://example.com)'} />
+    )
+
+    const image = container.querySelector('img')
+    expect(image).not.toBeNull()
+
+    fireEvent.click(image as HTMLElement)
+
+    expect(screen.queryByRole('dialog', { name: '图表查看器' })).not.toBeInTheDocument()
+  })
+
+  it('宽表应包在可横向滚动的容器里', () => {
+    const { container } = render(
+      <Preview content={'| A | B |\n| --- | --- |\n| 1 | 2 |'}
+      />
+    )
+
+    const wrapper = container.querySelector('.table-wrapper')
+    expect(wrapper).not.toBeNull()
+    expect(wrapper?.querySelector('table')).not.toBeNull()
+  })
 })
