@@ -1040,7 +1040,10 @@ function ensureSubgraphDirectionTd(definition: string): string {
   return output.join('\n')
 }
 
-export async function renderMermaidDiagrams(root: ParentNode): Promise<void> {
+export async function renderMermaidDiagrams(
+  root: ParentNode,
+  options: { theme?: 'light' | 'dark' } = {}
+): Promise<void> {
   const mermaidElements = Array.from(root.querySelectorAll<HTMLElement>('.mermaid'))
 
   if (mermaidElements.length === 0 || typeof window === 'undefined') {
@@ -1050,28 +1053,47 @@ export async function renderMermaidDiagrams(root: ParentNode): Promise<void> {
   const mermaidModule = await import('mermaid')
   const mermaid = mermaidModule.default
 
+  const isDark = options.theme === 'dark'
+
   mermaid.initialize({
     startOnLoad: false,
-    theme: 'default',
+    theme: isDark ? 'dark' : 'default',
     securityLevel: 'strict',
     // 整体配色取自应用 Markdown 主题色板（Preview.css），保持预览观感统一：
     // 节点对应表头蓝系、分组框对应引用块（浅底 + 紫边）、分支色对应标题分级。
     // mermaid 11 中 flowchart 节点实际读取 mainBkg/nodeBorder/textColor
     //（primaryColor 系列不必然派生到 flowchart），需同时显式声明。
-    themeVariables: {
-      primaryColor: '#e8f0fe', // 矩形节点底：表头底色
-      primaryBorderColor: '#7da7e8', // 节点边框：链接下划线蓝
-      primaryTextColor: '#174ea6', // 节点文字：表头文字深蓝
-      mainBkg: '#e8f0fe', // flowchart 节点背景（同 primaryColor）
-      nodeBorder: '#7da7e8', // flowchart 节点边框（同 primaryBorderColor）
-      textColor: '#174ea6', // flowchart 节点文字（同 primaryTextColor）
-      lineColor: '#8593ad', // 连线：中性灰蓝
-      edgeLabelBackground: '#f6f8fc', // 连线标签底：应用浅底
-      clusterBkg: '#f8f9fe', // 分组背景：引用块底色
-      clusterBorder: '#7f56d9', // 分组边框：引用块紫色左线
-      secondaryColor: '#f1eef9', // 分支节点：H3 紫浅化
-      tertiaryColor: '#e9f4ee', // 第三层级：H5 绿浅化
-    },
+    // 深色一套为独立设计（不是浅色反转）：底色随阅读区画布、文字提亮。
+    themeVariables: isDark
+      ? {
+          primaryColor: '#1e3448',
+          primaryBorderColor: '#7cb1ff',
+          primaryTextColor: '#a8c7fa',
+          mainBkg: '#1e3448',
+          nodeBorder: '#7cb1ff',
+          textColor: '#d6d9dd',
+          lineColor: '#8a94a3',
+          edgeLabelBackground: '#26292e',
+          clusterBkg: '#26292e',
+          clusterBorder: '#9a7ed9',
+          secondaryColor: '#2c2440',
+          tertiaryColor: '#173028',
+          fontSize: '16px',
+        }
+      : {
+          primaryColor: '#e8f0fe', // 矩形节点底：表头底色
+          primaryBorderColor: '#7da7e8', // 节点边框：链接下划线蓝
+          primaryTextColor: '#174ea6', // 节点文字：表头文字深蓝
+          mainBkg: '#e8f0fe', // flowchart 节点背景（同 primaryColor）
+          nodeBorder: '#7da7e8', // flowchart 节点边框（同 primaryBorderColor）
+          textColor: '#174ea6', // flowchart 节点文字（同 primaryTextColor）
+          lineColor: '#8593ad', // 连线：中性灰蓝
+          edgeLabelBackground: '#f6f8fc', // 连线标签底：应用浅底
+          clusterBkg: '#f8f9fe', // 分组背景：引用块底色
+          clusterBorder: '#7f56d9', // 分组边框：引用块紫色左线
+          secondaryColor: '#f1eef9', // 分支节点：H3 紫浅化
+          tertiaryColor: '#e9f4ee', // 第三层级：H5 绿浅化
+        },
     flowchart: {
       // 适度加大节点间距与层级间距避免拥挤，但不过分撑大整图
       //（间距越大整体越宽，useMaxWidth 压缩后节点反而越小）

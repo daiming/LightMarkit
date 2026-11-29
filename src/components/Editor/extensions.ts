@@ -25,6 +25,9 @@ const codeHighlightStyle = HighlightStyle.define([
     tag: [tags.operator, tags.compareOperator, tags.logicOperator],
     class: 'cm-code-token-operator',
   },
+  // 转义序列（\* \[ 等）：此前沿用 defaultHighlightStyle 的暗橙色，
+  // 在深色画布上对比度只有 3.8:1，统一到字面量蓝保证 ≥ 4.5:1
+  { tag: tags.escape, class: 'cm-code-token-literal' },
 ])
 
 /**

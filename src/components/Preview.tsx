@@ -16,6 +16,8 @@ interface PreviewProps {
   currentFile?: string | null
   /** 段落内单个换行的渲染方式；默认显示为换行，设置页可切换为标准 Markdown 行为 */
   softBreak?: 'break' | 'ignore'
+  /** 当前实际主题（浅色/深色）：决定 Mermaid 图的配色；切换时重渲图表 */
+  theme?: 'light' | 'dark'
   /**
    * 待滚动到的标题锚点。非空时预览在渲染完成后滚动到对应标题并回调
    * onAnchorHandled 置空；用于文档间跳转带锚点、以及后退/前进恢复锚点位置。
@@ -43,6 +45,7 @@ export function Preview({
   content,
   currentFile = null,
   softBreak = 'break',
+  theme = 'light',
   pendingAnchor = null,
   onOpenDocLink,
   onAnchorHandled,
@@ -301,7 +304,7 @@ export function Preview({
     })
 
     void hydrateLocalImages(root, { currentFile })
-    void renderMermaidDiagrams(root).catch((error) => {
+    void renderMermaidDiagrams(root, { theme }).catch((error) => {
       console.error('Mermaid rendering error:', error)
     })
 
@@ -310,7 +313,8 @@ export function Preview({
       root.removeEventListener('dblclick', handleDiagramDoubleClick)
       root.removeEventListener('click', handleImageClick)
     }
-  }, [renderedHtml, currentFile])
+    // theme 变化时整体重写内容：Mermaid 已渲染的 SVG 无法就地换主题，需按新主题重画
+  }, [renderedHtml, currentFile, theme])
 
   // 锚点滚动：App 通过 pendingAnchor 下发目标（文档间跳转带锚点、后退/前进、页内锚点）。
   // 本 effect 声明在 innerHTML 写入之后，同一次提交内保证滚动发生在内容渲染完成以后。

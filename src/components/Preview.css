@@ -6,7 +6,7 @@
   overflow-y: auto;
   overflow-x: hidden;
   overflow-wrap: anywhere;
-  color: #222222;
+  color: var(--content-text);
   font-family: var(
     --content-font-family,
     -apple-system,
@@ -19,7 +19,7 @@
   );
   font-size: var(--content-font-size, 16px);
   line-height: 1.6;
-  background-color: #ffffff;
+  background-color: var(--content-bg);
   print-color-adjust: exact;
   -webkit-print-color-adjust: exact;
 }
@@ -65,7 +65,7 @@
 .preview-container h6 {
   margin-top: 1.5em;
   margin-bottom: 0.5em;
-  color: #222222;
+  color: var(--content-text);
   font-weight: 600;
   line-height: 1.25;
 }
@@ -73,35 +73,35 @@
 /* 标题分级着色：色值取自编辑器代码 token 色板，保持两侧观感统一 */
 .preview-container h1 {
   padding-bottom: 0.3em;
-  color: #1a73e8;
+  color: var(--content-link);
   font-size: 2em;
-  border-bottom: 1px solid #e5e5e5;
+  border-bottom: 1px solid var(--content-hr);
 }
 
 .preview-container h2 {
   padding-bottom: 0.3em;
-  color: #026aa2;
+  color: var(--accent-strong);
   font-size: 1.5em;
-  border-bottom: 1px solid #e5e5e5;
+  border-bottom: 1px solid var(--content-hr);
 }
 
 .preview-container h3 {
-  color: #7f56d9;
+  color: var(--content-quote-border);
   font-size: 1.25em;
 }
 
 .preview-container h4 {
-  color: #b54708;
+  color: var(--warning);
   font-size: 1em;
 }
 
 .preview-container h5 {
-  color: #067647;
+  color: var(--success);
   font-size: 0.875em;
 }
 
 .preview-container h6 {
-  color: #5f6368;
+  color: var(--content-text-secondary);
   font-size: 0.85em;
 }
 
@@ -130,7 +130,7 @@
 }
 
 .preview-container strong {
-  color: #111111;
+  color: var(--content-text);
   font-weight: 600;
 }
 
@@ -140,22 +140,22 @@
 }
 
 .preview-container a {
-  color: #1967d2;
+  color: var(--content-link);
   cursor: pointer;
   text-decoration: underline;
-  text-decoration-color: #7da7e8;
+  text-decoration-color: var(--accent);
   text-underline-offset: 2px;
 }
 
 .preview-container a:hover {
-  color: #174ea6;
+  color: var(--content-table-head-text);
   text-decoration-color: currentColor;
 }
 
 .preview-container a.preview-external-link::after {
   display: inline-block;
   margin-left: 0.22em;
-  color: #6b7280;
+  color: var(--text-muted);
   font-size: 0.82em;
   content: '↗';
   vertical-align: super;
@@ -167,12 +167,12 @@
   padding: 0.2em 0.4em;
   margin: 0;
   overflow-wrap: anywhere;
-  color: #c4320a;
+  color: var(--content-inline-code-text);
   font-family:
     ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
   font-size: 100%;
   word-break: break-word;
-  background-color: #fdf3f2;
+  background-color: var(--content-inline-code-bg);
   border-radius: 3px;
 }
 
@@ -187,8 +187,8 @@
   word-break: normal;
   overflow-wrap: normal;
   white-space: pre;
-  background-color: #f7f7f7;
-  border: 1px solid #dddddd;
+  background-color: var(--content-code-bg);
+  border: 1px solid var(--content-border);
   border-radius: 6px;
 }
 
@@ -207,8 +207,8 @@
 .preview-container .preview-code-block.is-collapsed {
   box-sizing: border-box;
   height: 42px;
-  background-color: #f7f7f7;
-  border: 1px solid #dddddd;
+  background-color: var(--content-code-bg);
+  border: 1px solid var(--content-border);
   border-radius: 6px;
 }
 
@@ -219,7 +219,7 @@
   min-width: 0;
   height: 100%;
   padding: 0 7.4rem 0 0.75rem;
-  color: #555555;
+  color: var(--content-text-secondary);
 }
 
 .preview-container .preview-code-summary[hidden] {
@@ -231,7 +231,7 @@
   max-width: 6rem;
   padding: 1px 5px;
   overflow: hidden;
-  color: #444444;
+  color: var(--content-text-secondary);
   font-family:
     ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
   font-size: 11px;
@@ -239,7 +239,7 @@
   line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
-  background-color: #e8e8e8;
+  background-color: var(--bg-hover);
   border-radius: 3px;
 }
 
@@ -256,7 +256,7 @@
 
 .preview-container .preview-code-line-count {
   flex: none;
-  color: #777777;
+  color: var(--content-text-secondary);
   font-size: 12px;
   white-space: nowrap;
 }
@@ -270,10 +270,10 @@
   width: 28px;
   height: 28px;
   padding: 0;
-  color: #555555;
+  color: var(--content-text-secondary);
   cursor: pointer;
-  background: #ffffff;
-  border: 1px solid #d5d5d5;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
   border-radius: 4px;
   place-items: center;
 }
@@ -286,35 +286,35 @@
   min-width: 58px;
   height: 28px;
   padding: 0 9px;
-  color: #555555;
+  color: var(--content-text-secondary);
   font: inherit;
   font-size: 12px;
   cursor: pointer;
-  background: #ffffff;
-  border: 1px solid #d5d5d5;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
   border-radius: 4px;
 }
 
 .preview-container .preview-code-copy:hover {
-  color: #111111;
-  background-color: #f2f2f2;
-  border-color: #bcbcbc;
+  color: var(--content-text);
+  background-color: var(--bg-subtle);
+  border-color: var(--border-strong);
 }
 
 .preview-container .preview-code-copy.is-copied {
-  color: #067647;
-  background: #ecfdf3;
-  border-color: #abefc6;
+  color: var(--success);
+  background: var(--bg-success);
+  border-color: var(--success-border);
 }
 
 .preview-container .preview-code-copy.is-error {
-  color: #b42318;
-  background: #fef3f2;
-  border-color: #fecdca;
+  color: var(--danger);
+  background: var(--bg-danger);
+  border-color: var(--danger-border);
 }
 
 .preview-container .preview-code-copy:focus-visible {
-  outline: 2px solid #222222;
+  outline: 2px solid var(--content-text);
   outline-offset: 2px;
 }
 
@@ -328,13 +328,13 @@
 }
 
 .preview-container .preview-code-toggle:hover {
-  color: #111111;
-  background-color: #f2f2f2;
-  border-color: #bcbcbc;
+  color: var(--content-text);
+  background-color: var(--bg-subtle);
+  border-color: var(--border-strong);
 }
 
 .preview-container .preview-code-toggle:focus-visible {
-  outline: 2px solid #222222;
+  outline: 2px solid var(--content-text);
   outline-offset: 2px;
 }
 
@@ -346,7 +346,7 @@
   padding: 0;
   margin: 0;
   /* 代码块文字不继承行内代码的暖色，使用中性色作为 token 默认前景 */
-  color: #24292f;
+  color: var(--content-text);
   overflow-wrap: normal;
   word-break: normal;
   white-space: inherit;
@@ -362,26 +362,26 @@
  */
 .preview-container pre code .hljs-keyword,
 .preview-container pre code .hljs-selector-tag {
-  color: #7f56d9;
+  color: var(--content-quote-border);
   font-weight: 600;
 }
 
 .preview-container pre code .hljs-string,
 .preview-container pre code .hljs-regexp,
 .preview-container pre code .hljs-quote {
-  color: #067647;
+  color: var(--success);
 }
 
 .preview-container pre code .hljs-number,
 .preview-container pre code .hljs-literal,
 .preview-container pre code .hljs-symbol {
-  color: #175cd3;
+  color: var(--content-link);
 }
 
 .preview-container pre code .hljs-comment,
 .preview-container pre code .hljs-meta,
 .preview-container pre code .hljs-doctag {
-  color: #667085;
+  color: var(--text-muted);
   font-style: italic;
 }
 
@@ -390,7 +390,7 @@
 .preview-container pre code .hljs-name,
 .preview-container pre code .hljs-title.class_,
 .preview-container pre code .hljs-title.class {
-  color: #b54708;
+  color: var(--warning);
 }
 
 .preview-container pre code .hljs-title,
@@ -402,28 +402,28 @@
 .preview-container pre code .hljs-selector-attr,
 .preview-container pre code .hljs-selector-class,
 .preview-container pre code .hljs-selector-id {
-  color: #026aa2;
+  color: var(--accent-strong);
 }
 
 .preview-container pre code .hljs-operator,
 .preview-container pre code .hljs-variable.language_ {
-  color: #c4320a;
+  color: var(--content-inline-code-text);
 }
 
 .preview-container pre code .hljs-section {
-  color: #1a73e8;
+  color: var(--content-link);
   font-weight: 600;
 }
 
 /* diff 高亮：增删行给语义化的绿/红文字色与浅色底纹 */
 .preview-container pre code .hljs-addition {
-  color: #067647;
-  background-color: #e6f4ea;
+  color: var(--success);
+  background-color: var(--bg-success);
 }
 
 .preview-container pre code .hljs-deletion {
-  color: #c4320a;
-  background-color: #fef1f0;
+  color: var(--content-inline-code-text);
+  background-color: var(--bg-danger);
 }
 
 .preview-container ul,
@@ -438,7 +438,7 @@
 }
 
 .preview-container li::marker {
-  color: #222222;
+  color: var(--content-text);
   font-weight: 600;
 }
 
@@ -455,7 +455,7 @@
   margin-right: 0.5em;
   margin-left: 0.25em;
   vertical-align: middle;
-  accent-color: #222222;
+  accent-color: var(--content-text);
 }
 
 /* 预览为只读视图，复选框不可勾选，但保持清晰而非灰暗 */
@@ -466,11 +466,11 @@
 
 /* 引用块：紫色左边线 + 浅紫底，与标题三级色呼应 */
 .preview-container blockquote {
-  padding: 0 1em;
+  padding: 0.4em 1em;
   margin: 0 0 1em 0;
-  color: #555555;
-  background-color: #f8f9fe;
-  border-left: 4px solid #7f56d9;
+  color: var(--content-text-secondary);
+  background-color: var(--content-quote-bg);
+  border-left: 4px solid var(--content-quote-border);
 }
 
 /*
@@ -479,7 +479,7 @@
  */
 .preview-container mark {
   padding: 0 2px;
-  background-color: #fff3c4;
+  background-color: var(--content-mark-bg);
   color: inherit;
 }
 
@@ -490,14 +490,14 @@
 .preview-container details.front-matter {
   margin: 0 0 1.5em;
   overflow: hidden;
-  border: 1px solid #e0e4ec;
+  border: 1px solid var(--border);
   border-radius: 6px;
-  background-color: #f8f9fc;
+  background-color: var(--bg-surface);
 }
 
 .preview-container .front-matter-summary {
   padding: 7px 14px;
-  color: #5f6b7c;
+  color: var(--text-muted);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
@@ -513,7 +513,7 @@
 .preview-container .front-matter-table th,
 .preview-container .front-matter-table td {
   padding: 5px 14px;
-  border-top: 1px solid #e8ecf3;
+  border-top: 1px solid var(--border-soft);
   font-size: 13px;
   text-align: left;
   vertical-align: top;
@@ -521,20 +521,20 @@
 
 .preview-container .front-matter-table th {
   width: 1%;
-  color: #5f6b7c;
+  color: var(--text-muted);
   font-weight: 500;
   white-space: nowrap;
 }
 
 .preview-container .front-matter-table td {
-  color: #333333;
+  color: var(--content-text);
   overflow-wrap: anywhere;
 }
 
 .preview-container .front-matter-raw {
   margin: 0;
   padding: 8px 14px;
-  border-top: 1px solid #e8ecf3;
+  border-top: 1px solid var(--border-soft);
   overflow-x: auto;
 }
 
@@ -552,9 +552,9 @@
 .preview-container .callout {
   margin: 0 0 1em;
   padding: 10px 14px 8px;
-  border-left: 4px solid #7f56d9;
+  border-left: 4px solid var(--content-quote-border);
   border-radius: 4px;
-  background-color: #f8f9fe;
+  background-color: var(--content-quote-bg);
 }
 
 .preview-container .callout .callout-title {
@@ -567,48 +567,48 @@
 }
 
 .preview-container .callout-note {
-  border-left-color: #2f6feb;
-  background-color: #f0f5ff;
+  border-left-color: var(--callout-note-border);
+  background-color: var(--callout-note-bg);
 }
 
 .preview-container .callout-note .callout-title {
-  color: #1c5bd9;
+  color: var(--callout-note-title);
 }
 
 .preview-container .callout-tip {
-  border-left-color: #149a64;
-  background-color: #ecfaf3;
+  border-left-color: var(--callout-tip-border);
+  background-color: var(--callout-tip-bg);
 }
 
 .preview-container .callout-tip .callout-title {
-  color: #0e7a4d;
+  color: var(--callout-tip-title);
 }
 
 .preview-container .callout-important {
-  border-left-color: #7f56d9;
-  background-color: #f8f5fe;
+  border-left-color: var(--content-quote-border);
+  background-color: var(--callout-important-bg);
 }
 
 .preview-container .callout-important .callout-title {
-  color: #6a3fc0;
+  color: var(--callout-important-title);
 }
 
 .preview-container .callout-warning {
-  border-left-color: #d9860a;
-  background-color: #fff8ec;
+  border-left-color: var(--callout-warning-border);
+  background-color: var(--callout-warning-bg);
 }
 
 .preview-container .callout-warning .callout-title {
-  color: #9a5d00;
+  color: var(--callout-warning-title);
 }
 
 .preview-container .callout-caution {
-  border-left-color: #d93843;
-  background-color: #fef1f2;
+  border-left-color: var(--callout-caution-border);
+  background-color: var(--callout-caution-bg);
 }
 
 .preview-container .callout-caution .callout-title {
-  color: #b3232e;
+  color: var(--callout-caution-title);
 }
 
 .preview-container blockquote > :first-child {
@@ -623,7 +623,7 @@
   height: 1px;
   padding: 0;
   margin: 1.5em 0;
-  background-color: #e5e5e5;
+  background-color: var(--content-hr);
   border: 0;
 }
 
@@ -659,37 +659,37 @@
 .preview-container table th,
 .preview-container table td {
   padding: 6px 13px;
-  border: 1px solid #dddddd;
+  border: 1px solid var(--content-border);
 }
 
 /* 表头：蓝色系底色与文字，形成清晰的列头层次 */
 .preview-container table th {
-  color: #174ea6;
+  color: var(--content-table-head-text);
   font-weight: 600;
   text-align: left;
-  background-color: #e8f0fe;
+  background-color: var(--content-table-head-bg);
 }
 
 .preview-container table tr {
-  background-color: #ffffff;
-  border-top: 1px solid #dddddd;
+  background-color: var(--content-bg);
+  border-top: 1px solid var(--content-border);
 }
 
 .preview-container table tr:nth-child(2n) {
-  background-color: #fafafa;
+  background-color: var(--bg-surface);
 }
 
 .preview-container s,
 .preview-container del {
-  color: #666666;
+  color: var(--content-text-secondary);
   text-decoration: line-through;
 }
 
 .preview-container img {
   box-sizing: border-box;
   max-width: 100%;
-  background-color: #ffffff;
-  border: 1px solid #dddddd;
+  background-color: var(--content-bg);
+  border: 1px solid var(--content-border);
   border-radius: 6px;
   /* 单击图片可放大查看，用指针提示这一交互 */
   cursor: zoom-in;
@@ -701,8 +701,8 @@
   overflow-x: auto;
   text-align: center;
   cursor: zoom-in; /* 提示可双击放大查看 */
-  background-color: #ffffff;
-  border: 1px solid #dddddd;
+  background-color: var(--content-bg);
+  border: 1px solid var(--content-border);
   border-radius: 8px;
 }
 
@@ -711,7 +711,7 @@
      小于容器时靠容器的 text-align: center 居中 */
   max-width: 100%;
   height: auto;
-  background-color: #ffffff !important;
+  background-color: var(--content-bg) !important;
   print-color-adjust: exact;
   -webkit-print-color-adjust: exact;
 }
@@ -719,14 +719,14 @@
 .preview-container .mermaid[data-mermaid-error='true'] {
   text-align: left;
   cursor: default; /* 错误态无 SVG，双击不触发查看器 */
-  background-color: #fff8f8;
-  border-color: #e5b4b4;
+  background-color: var(--bg-danger);
+  border-color: var(--danger-border);
 }
 
 .preview-container .mermaid-error-title {
   display: block;
   margin-bottom: 8px;
-  color: #a33a3a;
+  color: var(--danger);
 }
 
 .preview-container .mermaid-error-message {
@@ -734,8 +734,8 @@
   margin: 0 0 8px;
   overflow-x: auto;
   font-size: 0.85em;
-  color: #a33a3a;
-  background-color: #fdeeee;
+  color: var(--danger);
+  background-color: var(--bg-danger);
   border-radius: 4px;
 }
 
@@ -744,8 +744,8 @@
   margin: 0;
   overflow-x: auto;
   font-size: 0.85em;
-  color: #555555;
-  background-color: #f7f7f7;
+  color: var(--content-text-secondary);
+  background-color: var(--content-code-bg);
   border-radius: 4px;
 }
 
@@ -753,8 +753,8 @@
   padding-top: 12px;
   margin-top: 32px;
   font-size: 0.9em;
-  color: #555555;
-  border-top: 1px solid #dddddd;
+  color: var(--content-text-secondary);
+  border-top: 1px solid var(--content-border);
 }
 
 .preview-container .footnotes ol {
@@ -773,4 +773,51 @@
 
 .preview-container .footnote-backref {
   text-decoration: none;
+}
+
+/*
+ * ===================== 深色阅读区 =====================
+ * 色值全部来自设计令牌的深色映射（App.css [data-theme='dark']）。
+ * 此前阅读区没有深色规则，深色模式下正文仍是纯白大块。
+ */
+[data-theme='dark'] .preview-container img {
+  /* 深色下给图片一个稍亮的衬底，透明图不与画布融为一体 */
+  background-color: var(--bg-surface);
+}
+
+[data-theme='dark'] .preview-container .front-matter-summary {
+  color: var(--text-secondary);
+}
+
+[data-theme='dark'] .preview-container .front-matter-table th {
+  color: var(--text-secondary);
+}
+
+[data-theme='dark'] .preview-container .front-matter-table td {
+  color: var(--content-text);
+}
+
+[data-theme='dark'] .preview-container .callout {
+  /* 深色下提示块标题色已由令牌给出，正文继承内容色 */
+  color: var(--content-text);
+}
+
+/* 深色下的代码块工具条与代码摘要（复用外壳令牌） */
+[data-theme='dark'] .preview-code-summary {
+  background: var(--bg-surface);
+  border-color: var(--border);
+}
+
+[data-theme='dark'] .preview-code-language {
+  color: var(--text-secondary);
+  background: var(--bg-hover);
+}
+
+[data-theme='dark'] .preview-code-first-line {
+  color: var(--text-muted);
+}
+
+[data-theme='dark'] .preview-code-copy:hover,
+[data-theme='dark'] .preview-code-toggle:hover {
+  background: var(--bg-hover);
 }

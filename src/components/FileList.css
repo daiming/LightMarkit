@@ -3,8 +3,8 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  background-color: var(--bg-secondary);
-  border-right: 1px solid var(--border-color);
+  background-color: var(--bg-sidebar);
+  border-right: 1px solid var(--border);
   user-select: none;
 }
 
@@ -40,7 +40,7 @@
 }
 
 .file-item-header:hover {
-  background-color: var(--hover-bg);
+  background-color: var(--bg-hover);
 }
 
 /*
@@ -53,7 +53,7 @@
 }
 
 .file-item-header.active .file-name {
-  color: var(--file-tree-accent);
+  color: var(--file-tree-selected-text);
   font-weight: 500;
 }
 
@@ -88,7 +88,7 @@
 }
 
 .file-item-header.is-file .tree-icon {
-  color: var(--file-tree-file-text);
+  color: var(--text-secondary);
 }
 
 .file-item-header.is-file.active .tree-icon {
@@ -108,7 +108,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   font-size: 0.875rem;
-  color: var(--file-tree-file-text);
+  color: var(--text-secondary);
 }
 
 .file-item-header.is-dir .file-name,
@@ -145,7 +145,7 @@
 .folder-close-button:hover,
 .folder-close-button:focus-visible {
   color: var(--text-primary);
-  background-color: var(--hover-bg);
+  background-color: var(--bg-hover);
   outline: none;
 }
 
@@ -158,38 +158,28 @@
 /* 多个已打开文件夹之间的分隔线（仅此一条，避免与根目录行叠加出双线） */
 .folder-section + .folder-section {
   margin-top: 4px;
-  border-top: 1px solid var(--border-color);
+  border-top: 1px solid var(--border);
 }
 
 .file-children {
   /* Nested items handled by padding-left in FileItem */
 }
 
-/* Variables */
+/*
+ * 文件树语义令牌：全部引用全局设计令牌（App.css 的 :root / [data-theme='dark']）。
+ * 选中态文字用 --accent-deep 保证在浅色选中底上的对比度 ≥ 4.5:1（U1）；
+ * 激活竖条与图标随主题强调色走。
+ */
 :root {
-  --bg-secondary: #f5f5f5;
-  --border-color: #e0e0e0;
-  --text-primary: #202124;
-  --text-muted: #666;
-  --hover-bg: #e8e8e8;
-  --active-bg: #d0d0d0;
-  --file-tree-file-text: #4b5563;
-  --file-tree-accent: #2e7cf6;
-  --file-tree-active-bg: rgba(46, 124, 246, 0.12);
-  --file-tree-active-bar: #2563eb;
+  --file-tree-accent: var(--accent);
+  --file-tree-selected-text: var(--accent-deep);
+  --file-tree-active-bg: rgba(26, 115, 232, 0.1);
+  --file-tree-active-bar: var(--accent-strong);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg-secondary: #1e1e1e;
-    --border-color: #333;
-    --text-primary: #d4d4d4;
-    --text-muted: #999;
-    --hover-bg: #2a2a2a;
-    --active-bg: #333;
-    --file-tree-file-text: #aeb6c2;
-    --file-tree-accent: #7cb1ff;
-    --file-tree-active-bg: rgba(94, 158, 255, 0.16);
-    --file-tree-active-bar: #7cb1ff;
-  }
+[data-theme='dark'] {
+  --file-tree-accent: var(--accent-strong);
+  --file-tree-selected-text: var(--accent-strong);
+  --file-tree-active-bg: rgba(124, 177, 255, 0.14);
+  --file-tree-active-bar: var(--accent-strong);
 }

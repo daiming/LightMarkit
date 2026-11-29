@@ -18,27 +18,23 @@
 .resizer-line {
   width: 2px;
   height: 100%;
-  background-color: #dbeafe;
+  background-color: var(--bg-accent-tint);
   transition: background-color 0.2s ease;
 }
 
 .resizer:hover .resizer-line,
 .resizer.dragging .resizer-line {
-  background-color: #1a73e8;
+  background-color: var(--accent);
 }
 
-@media (prefers-color-scheme: dark) {
-  .resizer:hover,
-  .resizer.dragging {
+[data-theme='dark'] .resizer:hover,
+[data-theme='dark'] .resizer.dragging {
     background-color: rgba(79, 195, 247, 0.1);
   }
-
-  .resizer-line {
-    background-color: #3e3e42;
+[data-theme='dark'] .resizer-line {
+    background-color: var(--border);
   }
-
-  .resizer:hover .resizer-line,
-  .resizer.dragging .resizer-line {
-    background-color: #4fc3f7;
+[data-theme='dark'] .resizer:hover .resizer-line,
+[data-theme='dark'] .resizer.dragging .resizer-line {
+    background-color: var(--accent);
   }
-}

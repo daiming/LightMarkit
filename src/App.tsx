@@ -180,6 +180,9 @@ interface TypographyPreferences {
   paragraphBreak: 'break' | 'ignore'
 }
 
+/** 外观三态：跟随系统 / 强制浅色 / 强制深色 */
+type ThemePreference = 'system' | 'light' | 'dark'
+
 const DEFAULT_TYPOGRAPHY_PREFERENCES: TypographyPreferences = {
   fontFamily: 'system',
   fontSize: 16,
@@ -457,11 +460,14 @@ interface SettingsPageProps {
   /** 预览是否铺满宽度（默认阅读宽度） */
   previewFullWidth: boolean
   typography: TypographyPreferences
+  /** 外观偏好：跟随系统 / 浅色 / 深色 */
+  themePreference: ThemePreference
   isMacOS: boolean
   updateStatus: UpdateStatus
   onEditorWidthChange: (fullWidth: boolean) => void
   onPreviewWidthChange: (fullWidth: boolean) => void
   onTypographyChange: (preferences: Partial<TypographyPreferences>) => void
+  onThemeChange: (theme: ThemePreference) => void
   onOpenRepository: () => void
   onCheckForUpdates: () => void
   onInstallUpdate: () => void
@@ -483,11 +489,13 @@ function SettingsPage({
   editorFullWidth,
   previewFullWidth,
   typography,
+  themePreference,
   isMacOS,
   updateStatus,
   onEditorWidthChange,
   onPreviewWidthChange,
   onTypographyChange,
+  onThemeChange,
   onOpenRepository,
   onCheckForUpdates,
   onInstallUpdate,
@@ -529,6 +537,35 @@ function SettingsPage({
               <h2 id="editor-settings-title">编辑</h2>
               <p>设置编辑与预览内容的显示宽度、字体和字号。</p>
             </header>
+            <div className="settings-card">
+              <div className="settings-card-heading">
+                <h3>外观</h3>
+                <p>选择应用的配色方案；阅读区、编辑器与界面会一起切换。</p>
+              </div>
+              <div className="settings-width-options" role="radiogroup" aria-label="外观">
+                {(
+                  [
+                    ['system', '跟随系统', '与 Windows 或 macOS 的深浅色设置保持一致'],
+                    ['light', '浅色', '始终使用浅色配色'],
+                    ['dark', '深色', '始终使用深色配色，阅读区同步变暗'],
+                  ] as Array<[ThemePreference, string, string]>
+                ).map(([value, strong, small]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={`settings-width-card ${themePreference === value ? 'selected' : ''}`}
+                    role="radio"
+                    aria-checked={themePreference === value}
+                    onClick={() => onThemeChange(value)}
+                  >
+                    <span>
+                      <strong>{strong}</strong>
+                      <small>{small}</small>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="settings-card">
               <div className="settings-card-heading">
                 <h3>内容宽度</h3>
@@ -926,6 +963,44 @@ function App() {
   useEffect(() => {
     isSettingsPageOpenRef.current = isSettingsPageOpen
   }, [isSettingsPageOpen])
+
+  /** 外观偏好：跟随系统（默认）/ 浅色 / 深色 */
+  const [themePreference, setThemePreference] = useState<ThemePreference>(() => {
+    try {
+      const raw = localStorage.getItem(APP_STATE_STORAGE_KEY)
+      if (!raw) return 'system'
+      const parsed = JSON.parse(raw) as { theme?: ThemePreference }
+      return parsed.theme === 'light' || parsed.theme === 'dark' ? parsed.theme : 'system'
+    } catch {
+      return 'system'
+    }
+  })
+  /** 系统当前是否深色（themePreference 为 system 时决定实际主题） */
+  const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
+    window.matchMedia('(prefers-color-scheme: dark)').matches
+  )
+  /** 解析后的实际主题：供 Mermaid 等渲染层使用 */
+  const resolvedTheme: 'light' | 'dark' =
+    themePreference === 'system' ? (systemPrefersDark ? 'dark' : 'light') : themePreference
+
+  // 主题应用：写到 <html data-theme>（全部 CSS 按该属性切换），并声明原生控件的配色方案
+  useEffect(() => {
+    document.documentElement.dataset.theme = resolvedTheme
+    document.documentElement.style.colorScheme = resolvedTheme
+  }, [resolvedTheme])
+
+  // 跟随系统时监听系统主题变化（用户在系统设置里切换深浅色，应用立即跟随）
+  useEffect(() => {
+    if (themePreference !== 'system') {
+      return
+    }
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const handleChange = (event: MediaQueryListEvent) => {
+      setSystemPrefersDark(event.matches)
+    }
+    media.addEventListener('change', handleChange)
+    return () => media.removeEventListener('change', handleChange)
+  }, [themePreference])
   const [typographyPreferences, setTypographyPreferences] =
     useState<TypographyPreferences>(loadTypographyPreferences)
   const autoSaveTimerRef = useRef<number | null>(null)
@@ -1554,6 +1629,7 @@ function App() {
           editorWidthMode: isEditorFullWidth ? 'full' : 'reading',
           previewWidthMode: isPreviewFullWidth ? 'full' : 'reading',
           typography: typographyPreferences,
+          theme: themePreference,
           currentFile,
         })
       )
@@ -1566,6 +1642,7 @@ function App() {
     isEditorFullWidth,
     isPreviewFullWidth,
     typographyPreferences,
+    themePreference,
     currentFile,
   ])
 
@@ -3628,6 +3705,7 @@ function App() {
             editorFullWidth={isEditorFullWidth}
             previewFullWidth={isPreviewFullWidth}
             typography={typographyPreferences}
+            themePreference={themePreference}
             isMacOS={isMacOS}
             updateStatus={updateStatus}
             onEditorWidthChange={setIsEditorFullWidth}
@@ -3635,6 +3713,7 @@ function App() {
             onTypographyChange={(preferences) =>
               setTypographyPreferences((current) => ({ ...current, ...preferences }))
             }
+            onThemeChange={setThemePreference}
             onOpenRepository={() => void openUrl(REPOSITORY_URL)}
             onCheckForUpdates={() => void handleCheckForUpdates()}
             onInstallUpdate={() => void handleInstallUpdate()}
@@ -3812,6 +3891,7 @@ function App() {
                               content={content}
                               currentFile={currentFile}
                               softBreak={typographyPreferences.paragraphBreak}
+                              theme={resolvedTheme}
                               pendingAnchor={pendingAnchor}
                               onOpenDocLink={(link) => void handleOpenDocLink(link)}
                               onAnchorHandled={() => setPendingAnchor(null)}
