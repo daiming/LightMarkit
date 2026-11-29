@@ -650,10 +650,45 @@
   margin-bottom: 0;
 }
 
-.preview-container .table-wrapper th,
-.preview-container .table-wrapper td {
+/*
+ * 宽表容器按表格形态分三类（由渲染后的测量决定，见 applyTableLayouts）：
+ * - is-compact：内容单行也放得下 —— 单行显示并占满正文宽度；
+ * - is-wide：列多且放不下（如 8 列的接口表）—— 单元格单行显示，容器横向滚动；
+ * - is-wrap：列少但单元格内容长（如两列的"快捷键 / 说明"表）—— 占满正文宽度，
+ *   在单元格内换行，每列保底 6em 不被挤成两三个字宽。
+ * 此前对所有单元格一律 nowrap，两列的说明表也会被撑到需要横向拖动。
+ */
+.preview-container .table-wrapper table {
+  width: 100%;
+}
+
+.preview-container .table-wrapper.is-compact th,
+.preview-container .table-wrapper.is-compact td,
+.preview-container .table-wrapper.is-wide th,
+.preview-container .table-wrapper.is-wide td {
   white-space: nowrap;
-  overflow-wrap: normal;
+}
+
+.preview-container .table-wrapper.is-wide table {
+  width: max-content;
+  min-width: 100%;
+}
+
+.preview-container .table-wrapper.is-wrap th,
+.preview-container .table-wrapper.is-wrap td {
+  min-width: 6em;
+  overflow-wrap: break-word;
+}
+
+/* 测量态：让表格按"全部单行"的自然宽度布局，以便与容器宽度比较（只在同一帧内存在） */
+.preview-container .table-wrapper.is-probe table {
+  width: max-content;
+  min-width: 0;
+}
+
+.preview-container .table-wrapper.is-probe th,
+.preview-container .table-wrapper.is-probe td {
+  white-space: nowrap;
 }
 
 .preview-container table th,
@@ -714,6 +749,15 @@
   background-color: var(--content-bg) !important;
   print-color-adjust: exact;
   -webkit-print-color-adjust: exact;
+}
+
+/*
+ * 时序图例外：不压缩。时序图宽度由参与者数量决定（常见 1000px 以上），
+ * 等比压缩到正文宽度后文字只有 9px 左右；改为按自然宽度渲染（文字保持 16px），
+ * 超出部分由 .mermaid 容器横向滚动。需要看全貌时双击图表进入查看器。
+ */
+.preview-container .mermaid svg[aria-roledescription='sequence'] {
+  max-width: none;
 }
 
 .preview-container .mermaid[data-mermaid-error='true'] {

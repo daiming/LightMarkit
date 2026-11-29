@@ -103,7 +103,12 @@ export function PreviewFindBar({ getRoot, contentKey, onClose }: PreviewFindBarP
         : `第 ${effectiveIndex + 1} / 共 ${matches.length} 处`
 
   return (
-    <div className="preview-find-bar" role="search" aria-label="查找" data-testid="preview-find-bar">
+    <div
+      className="preview-find-bar"
+      role="search"
+      aria-label="查找"
+      data-testid="preview-find-bar"
+    >
       <input
         ref={inputRef}
         type="text"

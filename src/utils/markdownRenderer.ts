@@ -369,6 +369,14 @@ export function resolveLocalImagePath(src: string | null, currentFile?: string |
   return resolveRelativeImagePath(cleanSrc, currentFile)
 }
 
+/** 当前是否 Windows 运行环境；平台信息缺失时按 Windows 处理 */
+function isWindowsRuntimePlatform(): boolean {
+  if (typeof navigator === 'undefined') return true
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } }
+  const platform = (nav.userAgentData?.platform ?? nav.platform ?? '').toLowerCase()
+  return platform === '' || platform.includes('win')
+}
+
 /**
  * 把文档内相对路径的 Markdown 链接解析为绝对路径（以当前文档所在目录为基准）。
  *
@@ -383,6 +391,10 @@ export function resolveRelativeDocPath(src: string, currentFile?: string | null)
   // 绝对 Windows 路径不依赖当前文档，直接规范化后返回。
   // 必须先于协议判断：单字母盘符（D:\…）会被 URL 协议正则误判
   if (WINDOWS_DRIVE_PATH_PATTERN.test(cleanSrc)) return normalizeJoinedPath(cleanSrc)
+  // macOS / Linux 上以 / 开头的是绝对路径（Windows 上这种写法不指向本地文件，由调用方拒绝）
+  if (cleanSrc.startsWith('/') && !isWindowsRuntimePlatform()) {
+    return normalizeJoinedPath(cleanSrc)
+  }
   if (URL_PROTOCOL_PATTERN.test(cleanSrc)) return null
 
   if (!currentFile) return null
@@ -520,6 +532,36 @@ md.renderer.rules.math_inline = (tokens, idx) => renderMathHtml(tokens[idx].cont
 
 /** front matter 结束行（GitHub 同时接受 --- 与 ...） */
 const FRONT_MATTER_CLOSE_PATTERN = /^(?:---|\.\.\.)\s*$/
+/** front matter 的键行：顶格、非 # 开头、到第一个冒号、冒号后是空白或行尾（键可为中文） */
+const FRONT_MATTER_KEY_PATTERN = /^[^\s:#][^:]*:(?:\s|$)/
+/**
+ * 一旦出现就说明这是正文而不是 YAML 的行：标题、引用、围栏、图片、有序列表、表格行、水平线。
+ * 无序列表（`- 项`）不在此列——它在 YAML 里同样是合法的列表项，靠"首行必须是键"来区分。
+ */
+const MARKDOWN_BLOCK_LINE_PATTERN =
+  /^(?:#{1,6}\s|>|`{3,}|~{3,}|!\[|\d+[.)]\s|\|)|^\s*([-*_])(?:\s*\1){2,}\s*$/
+
+/**
+ * 判断 `---` 围栏里的内容是否真的是 front matter。
+ *
+ * 仅凭"文档第一行是 --- 且后面还有一条 ---"不足以判定：以水平线开头的普通文档
+ * 同样满足，整段正文会被误当成属性块。这里用保守的启发式兜底——
+ * 首行必须是 `键: 值`、块内不能有空行、不能出现标题 / 引用 / 围栏等正文结构；
+ * 任一不满足就按普通 Markdown 渲染。
+ */
+function looksLikeFrontMatter(content: string): boolean {
+  const lines = content.split('\n')
+  const nonEmpty = lines.filter((line) => line.trim().length > 0)
+
+  // 空块（--- 紧跟 ---）不当作属性块：更常见的写法是两条相邻的水平线
+  if (nonEmpty.length === 0) return false
+  // 首尾之外不能有空行：YAML 属性块不会用空行分段
+  if (lines.slice(1, -1).some((line) => line.trim() === '')) return false
+  if (!FRONT_MATTER_KEY_PATTERN.test(nonEmpty[0].trim())) return false
+  if (nonEmpty.some((line) => MARKDOWN_BLOCK_LINE_PATTERN.test(line))) return false
+
+  return true
+}
 /** 行内 HTML 白名单：只放行无副作用的排版标签，其余一律按纯文本转义显示 */
 const INLINE_HTML_WHITELIST = new Set(['br', 'sub', 'sup', 'kbd', 'mark', 'u', 'ins', 'del', 'abbr'])
 /** 提示块类型与中文标题（GitHub 语法 > [!NOTE]，共五种） */
@@ -558,12 +600,18 @@ md.block.ruler.before('blockquote', 'front_matter', (state, startLine, endLine, 
 
   // 没有结束行：不是 front matter，按普通内容渲染
   if (closeLine >= endLine) return false
+
+  const content = state.getLines(1, closeLine, state.blkIndent, true).replace(/\n+$/, '')
+
+  // 有成对的 --- 但内容不像属性块（例如以水平线开头、后面又有一条水平线的正文）：
+  // 交还给后续规则按普通 Markdown 渲染
+  if (!looksLikeFrontMatter(content)) return false
   if (silent) return true
 
   const token = state.push('front_matter', 'details', 0)
   token.block = true
   token.map = [0, closeLine + 1]
-  token.content = state.getLines(1, closeLine, state.blkIndent, true).replace(/\n+$/, '')
+  token.content = content
   token.attrSet('data-source-line', '1')
   state.line = closeLine + 1
   return true
@@ -710,7 +758,10 @@ md.renderer.rules.blockquote_open = (tokens, idx, options, env, self) => {
   }
 
   const label = CALLOUT_LABELS[type] ?? type
-  return `<div class="callout callout-${type}" data-callout="${type}">\n<p class="callout-title">${label}</p>\n`
+  // 保留滚动定位用的源码行号（与普通引用块一致）
+  const sourceLine = tokens[idx].attrGet('data-source-line')
+  const sourceAttr = sourceLine ? ` data-source-line="${sourceLine}"` : ''
+  return `<div class="callout callout-${type}" data-callout="${type}"${sourceAttr}>\n<p class="callout-title">${label}</p>\n`
 }
 
 const defaultBlockquoteCloseRenderer = md.renderer.rules.blockquote_close
@@ -845,7 +896,7 @@ md.core.ruler.push('source_line_attrs', (state) => {
  * 把标题文本转换为 GitHub 兼容的锚点 id：
  * 小写、去掉行内标记与标点、空白转连字符；中文等 Unicode 文字原样保留。
  */
-export function slugifyHeading(text: string): string {
+function slugifyHeading(text: string): string {
   return text
     .trim()
     .toLowerCase()
@@ -940,13 +991,26 @@ md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
  * 宽表容器：给每个表格包一层可横向滚动的容器。
  *
  * 多列表格（如 8 列的接口文档）此前被压进正文宽度，单元格逐字折行；
- * 由容器承担溢出滚动后，单元格可以保持单行显示。样式分工：
- * - 预览（Preview.css）：容器横向滚动 + 单元格不折行；
+ * 由容器承担溢出滚动后，每个单元格有保底宽度，不再被挤成两三个字。样式分工：
+ * - 预览（Preview.css）：容器横向滚动 + 每列保底 6em；
  * - 导出（lib.rs 的 EXPORT_DOCUMENT_STYLE）：打印纸张没有滚动条，
  *   容器仅保留溢出兜底，单元格按词折行（不逐字断开），保证可读与完整。
+ * 表格自身的属性（data-source-line，供滚动定位使用）必须保留，故走 renderToken。
  */
-md.renderer.rules.table_open = () => '<div class="table-wrapper">\n<table>\n'
-md.renderer.rules.table_close = () => '</table>\n</div>\n'
+const defaultTableOpenRenderer = md.renderer.rules.table_open
+const defaultTableCloseRenderer = md.renderer.rules.table_close
+md.renderer.rules.table_open = (tokens, idx, options, env, self) =>
+  `<div class="table-wrapper">\n${
+    defaultTableOpenRenderer
+      ? defaultTableOpenRenderer(tokens, idx, options, env, self)
+      : self.renderToken(tokens, idx, options)
+  }`
+md.renderer.rules.table_close = (tokens, idx, options, env, self) =>
+  `${
+    defaultTableCloseRenderer
+      ? defaultTableCloseRenderer(tokens, idx, options, env, self)
+      : self.renderToken(tokens, idx, options)
+  }\n</div>\n`
 
 /**
  * 渲染结果 LRU 缓存：切换文档回到已看过的内容时跳过 markdown-it + hljs
@@ -1107,14 +1171,12 @@ export async function renderMermaidDiagrams(
       useMaxWidth: true,
     },
     sequence: {
-      // 时序图整体仍适配容器宽度，但文字基准加大一档：窄栏（如三栏布局）
-      // 下 useMaxWidth 的等比压缩会把默认 14–16px 的文字压到难以辨认，
-      // 提高基准后压缩结果仍能保持在可读字号（约 12px 以上）
-      actorFontSize: 20,
-      actorFontWeight: 600,
-      noteFontSize: 17,
-      messageFontSize: 17,
-      useMaxWidth: true,
+      // 时序图不压缩：宽度由参与者数量决定（常见 1000px 以上），useMaxWidth 的
+      // 等比压缩会把 16px 文字压到 9px 左右。按自然宽度渲染、超出部分由容器横向滚动
+      //（Preview.css 对 sequence 图放开了 max-width）。
+      // 注意：mermaid 11 已不再读取 actorFontSize / messageFontSize / noteFontSize，
+      // 字号统一由 themeVariables.fontSize 决定，这里不再声明。
+      useMaxWidth: false,
     },
   })
 

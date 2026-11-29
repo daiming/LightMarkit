@@ -56,3 +56,15 @@ describe('findTextMatches', () => {
     root.remove()
   })
 })
+
+describe('findTextMatches：查找范围', () => {
+  it('界面控件上的文字（代码块工具条的按钮）不计入匹配', () => {
+    const root = buildRoot(
+      '<p>复制这段</p><div class="preview-code-block"><button>复制</button><span>复制</span></div>'
+    )
+    const ranges = findTextMatches(root, '复制')
+    // 段落里一处 + 工具条的非按钮文字一处；按钮里的"复制"不算
+    expect(ranges).toHaveLength(2)
+    root.remove()
+  })
+})

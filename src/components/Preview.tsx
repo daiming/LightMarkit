@@ -9,6 +9,7 @@ import {
 import { resolveMarkdownDocLink, type ResolvedDocLink } from '../utils/docLink'
 import { copyTextToClipboard } from '../utils/clipboard'
 import { DiagramViewer } from './DiagramViewer'
+import { applyTableLayouts } from '../utils/previewTables'
 import { PreviewFindBar } from './PreviewFindBar'
 import './Preview.css'
 
@@ -61,6 +62,27 @@ export function Preview({
   )
   /** 预览查找条（Ctrl+F）是否打开 */
   const [isFindOpen, setIsFindOpen] = useState(false)
+
+  // Ctrl+F 打开预览内查找。预览区是不可聚焦的普通元素，键盘事件的目标通常是 body，
+  // 挂在容器上的 React onKeyDown 收不到；本组件只在"激活标签页处于预览模式"时挂载，
+  // 所以直接在 window 捕获阶段监听即可，无需再判断当前视图模式。
+  // 编辑模式的查找由 CodeMirror 自己的键位处理（那时本组件未挂载）。
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const isFindShortcut =
+        (event.ctrlKey || event.metaKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'f'
+      if (isFindShortcut) {
+        event.preventDefault()
+        event.stopPropagation()
+        setIsFindOpen(true)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown, true)
+    return () => window.removeEventListener('keydown', handleKeyDown, true)
+  }, [])
   const renderedHtml = useMemo(
     () => renderMarkdownToHtml(content, { currentFile, softBreak }),
     [content, currentFile, softBreak]
@@ -165,6 +187,9 @@ export function Preview({
     }
 
     root.innerHTML = renderedHtml
+
+    // 表格形态分类（窄表 / 宽表 / 长文本表），需要容器已有布局宽度，故在写入内容后立即测量
+    applyTableLayouts(root)
 
     // 双击 Mermaid 图表打开全窗口查看器（SVG 矢量缩放，无损放大）
     const handleDiagramDoubleClick = (event: MouseEvent) => {
@@ -319,6 +344,23 @@ export function Preview({
     // theme 变化时整体重写内容：Mermaid 已渲染的 SVG 无法就地换主题，需按新主题重画
   }, [renderedHtml, currentFile, theme])
 
+  // 窗口尺寸变化后容器宽度改变，表格形态需要重新判定（拖动侧栏、缩放窗口都会触发）
+  useEffect(() => {
+    let timer: number | null = null
+    const handleResize = () => {
+      if (timer) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        const root = previewContentRef.current
+        if (root) applyTableLayouts(root)
+      }, 150)
+    }
+    window.addEventListener('resize', handleResize)
+    return () => {
+      if (timer) window.clearTimeout(timer)
+      window.removeEventListener('resize', handleResize)
+    }
+  }, [])
+
   // 锚点滚动：App 通过 pendingAnchor 下发目标（文档间跳转带锚点、后退/前进、页内锚点）。
   // 本 effect 声明在 innerHTML 写入之后，同一次提交内保证滚动发生在内容渲染完成以后。
   useEffect(() => {
@@ -343,14 +385,6 @@ export function Preview({
       ref={previewRef}
       className={`preview-container ${className}`}
       data-testid="preview-container"
-      onKeyDown={(event) => {
-        // Ctrl+F 打开预览内查找（编辑模式的查找由 CodeMirror 自己处理）
-        if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'f') {
-          event.preventDefault()
-          event.stopPropagation()
-          setIsFindOpen(true)
-        }
-      }}
     >
       <div ref={previewContentRef} className="preview-content" />
       {isFindOpen && (

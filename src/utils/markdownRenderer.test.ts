@@ -223,12 +223,12 @@ describe('markdownRenderer', () => {
         expect(wrapper.querySelector('hr')).not.toBeNull()
       })
 
-      it('键值行不符合 key: value 形态时整块放入代码框保底', () => {
-        const wrapper = render('---\n只是一行普通文本\n---\n\n正文\n')
+      it('首行是键、但含列表值时不按简单键值拆分，整块放入代码框保底', () => {
+        const wrapper = render('---\ntags:\n  - 第一项\n  - 第二项\n---\n\n正文\n')
         const details = wrapper.querySelector('details.front-matter')
 
         expect(details).not.toBeNull()
-        expect(details?.querySelector('.front-matter-raw code')).toHaveTextContent('只是一行普通文本')
+        expect(details?.querySelector('.front-matter-raw code')).toHaveTextContent('第二项')
         expect(details?.querySelector('table')).toBeNull()
       })
 
@@ -736,5 +736,52 @@ describe('代码块语法高亮', () => {
 
     expect(readImageAsDataUrl).toHaveBeenCalledTimes(1)
     expect(secondWrapper.querySelector('img')).toHaveAttribute('src', 'data:image/png;base64,cached')
+  })
+
+  describe('验证修复', () => {
+    /** 渲染并解析为 DOM（与"渲染兼容包"里的同名辅助函数一致，作用域彼此独立） */
+    const render = (content: string) => {
+      const wrapper = document.createElement('div')
+      wrapper.innerHTML = renderMarkdownToHtml(content)
+      return wrapper
+    }
+
+    it('以水平线开头、后面又有水平线的普通文档不得被当作 front matter', () => {
+      const content = '---\n这里是以水平线开头的普通文档。\n\n# 的小标题\n\n- 列表项一\n- 列表项二\n\n---\n\n以上内容应正常渲染。\n'
+      const wrapper = render(content)
+
+      expect(wrapper.querySelector('details.front-matter')).toBeNull()
+      expect(wrapper.querySelector('h1')).toHaveTextContent('的小标题')
+      expect(wrapper.querySelectorAll('li')).toHaveLength(2)
+      // 两条水平线都按水平线渲染
+      expect(wrapper.querySelectorAll('hr')).toHaveLength(2)
+    })
+
+    it('围栏内出现标题 / 引用等正文结构时不是 front matter', () => {
+      const wrapper = render('---\ntitle: 看起来像属性\n# 但这是标题\n---\n\n正文\n')
+      expect(wrapper.querySelector('details.front-matter')).toBeNull()
+      expect(wrapper.querySelector('h1')).toHaveTextContent('但这是标题')
+    })
+
+    it('空的 --- 围栏按普通内容渲染', () => {
+      const wrapper = render('---\n---\n\n正文\n')
+      expect(wrapper.querySelector('details.front-matter')).toBeNull()
+    })
+
+    it('键为中文、值里带冒号的 front matter 仍正常识别', () => {
+      const wrapper = render('---\n标题: 发布说明\n地址: https://example.com/a\n---\n\n正文\n')
+      const details = wrapper.querySelector('details.front-matter')
+      expect(details?.querySelector('.front-matter-summary')).toHaveTextContent('文档属性（2 项）')
+    })
+
+    it('宽表容器应保留表格的源码行号（滚动定位依赖它）', () => {
+      const wrapper = render('段落\n\n| A | B |\n| --- | --- |\n| 1 | 2 |')
+      expect(wrapper.querySelector('.table-wrapper table')).toHaveAttribute('data-source-line', '3')
+    })
+
+    it('提示块应保留源码行号', () => {
+      const wrapper = render('段落\n\n> [!NOTE]\n> 内容')
+      expect(wrapper.querySelector('.callout')).toHaveAttribute('data-source-line', '3')
+    })
   })
 })

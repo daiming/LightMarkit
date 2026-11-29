@@ -8,6 +8,18 @@
  */
 import { resolveRelativeDocPath } from './markdownRenderer'
 
+/**
+ * 当前是否 Windows。以单个 / 开头的路径在 Windows 上没有意义（网页文档里的
+ * /docs/readme.md 这类站点绝对路径），在 macOS / Linux 上则是合法的绝对路径。
+ * 平台信息缺失时按 Windows 处理（桌面端的主要平台）。
+ */
+function isWindowsPlatform(): boolean {
+  if (typeof navigator === 'undefined') return true
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } }
+  const platform = (nav.userAgentData?.platform ?? nav.platform ?? '').toLowerCase()
+  return platform === '' || platform.includes('win')
+}
+
 /** Markdown 文档的扩展名（与文件关联、打开对话框保持一致） */
 const MARKDOWN_EXTENSION_PATTERN = /\.(md|markdown)$/i
 
@@ -47,6 +59,8 @@ export function resolveMarkdownDocLink(
   // 注意 Windows 盘符（C:\…）形如"单字母协议"，要先按绝对路径放行
   const isAbsoluteWindowsPath = /^[a-zA-Z]:[\\/]/.test(rawPath)
   if (!isAbsoluteWindowsPath && /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(rawPath)) return null
+  // Windows 上以单个 / 开头的是站点绝对路径：按盘符根目录去拼接只会打开碰巧同名的无关文件
+  if (rawPath.startsWith('/') && isWindowsPlatform()) return null
   if (rawPath.startsWith('//') || rawPath.startsWith('\\\\')) return null
 
   if (!MARKDOWN_EXTENSION_PATTERN.test(rawPath)) return null

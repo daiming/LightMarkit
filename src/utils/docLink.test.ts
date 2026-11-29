@@ -52,3 +52,10 @@ describe('resolveMarkdownDocLink', () => {
     })
   })
 })
+
+describe('resolveMarkdownDocLink：站点绝对路径', () => {
+  it('Windows 上以单个 / 开头的站点绝对路径不处理', () => {
+    expect(resolveMarkdownDocLink('/docs/readme.md', 'C:/docs/a.md')).toBeNull()
+    expect(resolveMarkdownDocLink('/docs/readme.md', null)).toBeNull()
+  })
+})

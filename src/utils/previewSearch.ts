@@ -18,6 +18,8 @@ function collectTextNodes(root: Element): Text[] {
       if (!parent) return NodeFilter.FILTER_REJECT
       if (SKIPPED_TAGS.has(parent.tagName)) return NodeFilter.FILTER_REJECT
       if (parent.closest('.preview-find-bar')) return NodeFilter.FILTER_REJECT
+      // 代码块工具条上的"复制""折叠"等是界面文字，不属于文档内容
+      if (parent.closest('button')) return NodeFilter.FILTER_REJECT
       return NodeFilter.FILTER_ACCEPT
     },
   })
