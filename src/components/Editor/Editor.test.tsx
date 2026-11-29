@@ -537,4 +537,27 @@ describe('Editor', () => {
       expect(phrases['replace all']).toBe('全部替换')
     })
   })
+
+  describe('语法着色与主题', () => {
+    it('链接目标、图片路径与行内代码应使用主题令牌类，而不是 CodeMirror 默认主题', async () => {
+      render(
+        <Editor
+          wysiwyg={false}
+          initialValue={['[标题](https://example.com/a)', '', '![图](images/icon.png)', '', '行内 `代码`', ''].join(String.fromCharCode(10))}
+        />
+      )
+      const container = screen.getByTestId('editor-container')
+
+      // 此前这些标记只带 CodeMirror 默认主题的匿名类（硬编码浅色值），深色下不可见
+      await waitFor(() => {
+        expect(container.querySelectorAll('.cm-code-token-link').length).toBeGreaterThan(0)
+      })
+      const linkText = Array.from(container.querySelectorAll('.cm-code-token-link'))
+        .map((e) => e.textContent)
+        .join(' ')
+      expect(linkText).toContain('https://example.com/a')
+      expect(linkText).toContain('images/icon.png')
+      expect(container.querySelector('.cm-code-token-string')?.textContent).toContain('代码')
+    })
+  })
 })

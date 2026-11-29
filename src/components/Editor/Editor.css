@@ -210,7 +210,7 @@
 }
 
 .editor-wrapper .cm-code-language-input::placeholder {
-  color: var(--border-strong);
+  color: var(--text-placeholder);
   font-weight: 550;
   letter-spacing: 0;
 }
@@ -342,6 +342,25 @@
 
 .editor-wrapper .cm-code-token-operator {
   color: var(--code-operator);
+}
+
+/* 链接目标、图片路径、自动链接：全部走主题令牌（原先由 CodeMirror 默认主题硬编码，深色下不可见） */
+.editor-wrapper .cm-code-token-link {
+  color: var(--code-link);
+}
+
+/* 标点与分隔符（水平线、尖括号、各类括号）：弱化为次要文字色 */
+.editor-wrapper .cm-code-token-punctuation {
+  color: var(--text-muted);
+}
+
+/* 强调：只改字形，不改颜色 */
+.editor-wrapper .cm-code-token-emphasis {
+  font-style: italic;
+}
+
+.editor-wrapper .cm-code-token-strong {
+  font-weight: 600;
 }
 
 .editor-wrapper .cm-code-copy-button:hover,
@@ -787,6 +806,9 @@
 }
 
 .editor-wrapper .cm-panels .cm-textfield {
+  /* CodeMirror 基础主题把面板输入框设为 70% 字号（12px 下只有 8.4px），显式还原 */
+  font-family: var(--font-ui);
+  font-size: 12px;
   color: var(--text-primary);
   background: var(--bg-canvas);
   border-color: var(--border);
