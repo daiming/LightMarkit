@@ -9,6 +9,7 @@ import {
   renderMarkdownToHtml,
   renderMarkdownToHtmlWithEmbeddedImages,
   resolveLocalImagePath,
+  resolveRelativeDocPath,
 } from './markdownRenderer'
 
 vi.mock('./imageApi', () => ({
@@ -389,6 +390,57 @@ describe('markdownRenderer', () => {
         expect(first.querySelector('br')).not.toBeNull()
         expect(second.querySelector('br')).toBeNull()
         expect(again.querySelector('br')).not.toBeNull()
+      })
+    })
+
+    describe('标题锚点', () => {
+      it('标题应生成 GitHub 风格的 id，页内锚点可跳转', () => {
+        const wrapper = render('## 快速 开始！\n\n[跳转](#快速-开始！)')
+
+        expect(wrapper.querySelector('h2')).toHaveAttribute('id', '快速-开始')
+        // markdown-it 会把 href 里的中文标准化为百分号编码，浏览器解析时自动解码
+        const href = wrapper.querySelector('a')?.getAttribute('href') ?? ''
+        expect(href.startsWith('#')).toBe(true)
+        expect(decodeURIComponent(href.slice(1))).toBe('快速-开始！')
+      })
+
+      it('行内标记与标点不进入锚点，重名标题依次追加序号', () => {
+        const wrapper = render('# **API** 参考\n\n# API 参考\n\n# API 参考\n')
+        const headings = wrapper.querySelectorAll('h1')
+
+        expect(headings[0]).toHaveAttribute('id', 'api-参考')
+        expect(headings[1]).toHaveAttribute('id', 'api-参考-1')
+        expect(headings[2]).toHaveAttribute('id', 'api-参考-2')
+      })
+
+      it('全符号标题仍生成可用的锚点', () => {
+        const wrapper = render('# !!!\n')
+
+        expect(wrapper.querySelector('h1')).toHaveAttribute('id', 'heading-0')
+      })
+
+      it('每次渲染的序号互不影响（缓存外的两次渲染结果一致）', () => {
+        const first = render('# 重复\n\n# 重复\n')
+        const second = render('# 重复\n\n# 重复\n')
+
+        expect(second.querySelectorAll('h1')[1].id).toBe(first.querySelectorAll('h1')[1].id)
+      })
+    })
+
+    describe('相对文档路径解析', () => {
+      it('应基于当前文档所在目录解析相对路径', () => {
+        expect(resolveRelativeDocPath('./api.md', 'C:\\docs\\guide\\readme.md')).toBe(
+          'C:\\docs\\guide\\api.md'
+        )
+        expect(resolveRelativeDocPath('../other.md', 'C:\\docs\\guide\\readme.md')).toBe(
+          'C:\\docs\\other.md'
+        )
+      })
+
+      it('无当前文档或带协议的地址不解析', () => {
+        expect(resolveRelativeDocPath('./api.md', null)).toBeNull()
+        expect(resolveRelativeDocPath('https://example.com/a.md', 'C:\\docs\\a.md')).toBeNull()
+        expect(resolveRelativeDocPath('//host/share/a.md', 'C:\\docs\\a.md')).toBeNull()
       })
     })
   })

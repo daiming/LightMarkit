@@ -312,6 +312,8 @@ describe('App', () => {
     const exportButton = screen.getByRole('button', { name: '导出' })
     const settingsButton = screen.getByRole('button', { name: '设置' })
     const viewModeButton = screen.getByRole('button', { name: '切换到预览' })
+    const navBackButton = screen.getByRole('button', { name: '后退' })
+    const navForwardButton = screen.getByRole('button', { name: '前进' })
     const undoButton = screen.getByRole('button', { name: '撤销' })
 
     expect(Array.from(menuBar.children)).toEqual([
@@ -319,8 +321,13 @@ describe('App', () => {
       exportButton.closest('.toolbar-menu'),
       settingsButton,
       viewModeButton,
+      navBackButton,
+      navForwardButton,
       undoButton,
     ])
+    // 无历史时后退/前进都不可用
+    expect(navBackButton).toBeDisabled()
+    expect(navForwardButton).toBeDisabled()
     expect(settingsButton).toHaveTextContent('设置')
     expect(screen.queryByRole('button', { name: '关于' })).not.toBeInTheDocument()
     expect(screen.queryByText('视图')).not.toBeInTheDocument()
@@ -333,7 +340,7 @@ describe('App', () => {
     const undoButton = screen.getByRole('button', { name: '撤销' })
     const settingsButton = screen.getByRole('button', { name: '设置' })
     const menuBar = screen.getByLabelText('应用菜单')
-    // 设置按钮之后依次是编辑/预览切换按钮和撤销按钮
+    // 设置按钮之后依次是编辑/预览切换、后退、前进和撤销按钮
     expect(settingsButton.nextElementSibling).toBe(
       screen.getByRole('button', { name: '切换到预览' })
     )
@@ -1095,6 +1102,82 @@ describe('App', () => {
       expect(fileRead).toHaveBeenCalledWith(systemPath)
 
       await waitFor(() => expect(storedCurrentFile()).toBe(systemPath))
+    })
+  })
+
+  describe('文档导航', () => {
+    const pathA = 'C:\\docs\\alpha.md'
+
+    /** 通过"文件 → 打开文件"菜单打开 path，等待预览出现 expectedText */
+    const openFileViaMenu = async (path: string, expectedText: string) => {
+      vi.mocked(open).mockResolvedValueOnce(path)
+      fireEvent.click(screen.getByRole('button', { name: '文件' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: '打开文件' }))
+      await waitFor(() =>
+        expect(screen.getByTestId('preview-container')).toHaveTextContent(expectedText)
+      )
+    }
+
+    it('点击相对 Markdown 链接应切换文档，后退可返回上一文档', async () => {
+      vi.mocked(fileRead).mockImplementation(async (filePath) =>
+        filePath === pathA ? '# Alpha\n\n[下一章](beta.md)\n' : '# Beta\n\nBeta 正文'
+      )
+      render(<App />)
+      await openFileViaMenu(pathA, 'Alpha')
+
+      fireEvent.click(screen.getByRole('link', { name: '下一章' }))
+      await waitFor(() =>
+        expect(screen.getByTestId('preview-container')).toHaveTextContent('Beta 正文')
+      )
+
+      // 后退回 A；回到起点后后退不可用、前进可用
+      fireEvent.click(screen.getByRole('button', { name: '后退' }))
+      await waitFor(() =>
+        expect(screen.getByTestId('preview-container')).toHaveTextContent('Alpha')
+      )
+      expect(screen.getByRole('button', { name: '后退' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: '前进' })).toBeEnabled()
+
+      // 前进再去 B
+      fireEvent.click(screen.getByRole('button', { name: '前进' }))
+      await waitFor(() =>
+        expect(screen.getByTestId('preview-container')).toHaveTextContent('Beta 正文')
+      )
+    })
+
+    it('页内锚点跳转记录历史，后退回到文档顶部', async () => {
+      vi.mocked(fileRead).mockResolvedValue('# Alpha\n\n[跳到第一节](#第一节)\n\n## 第一节\n\n正文')
+      render(<App />)
+      await openFileViaMenu(pathA, 'Alpha')
+
+      fireEvent.click(screen.getByRole('link', { name: '跳到第一节' }))
+
+      // 跳转后前进不可用（没有更靠前的轨迹），后退可用
+      await waitFor(() => expect(screen.getByRole('button', { name: '前进' })).toBeDisabled())
+      expect(screen.getByRole('button', { name: '后退' })).toBeEnabled()
+
+      // 后退回到"文档顶部"位置
+      fireEvent.click(screen.getByRole('button', { name: '后退' }))
+      await waitFor(() => expect(screen.getByRole('button', { name: '后退' })).toBeDisabled())
+      expect(screen.getByRole('button', { name: '前进' })).toBeEnabled()
+    })
+
+    it('点击指向不存在文件的链接应提示并留在当前文档', async () => {
+      vi.mocked(fileRead).mockImplementation(async (filePath) => {
+        if (filePath === pathA) return '# Alpha\n\n[下一章](missing.md)\n'
+        throw FILE_NOT_FOUND_ERROR
+      })
+      render(<App />)
+      await openFileViaMenu(pathA, 'Alpha')
+
+      fireEvent.click(screen.getByRole('link', { name: '下一章' }))
+
+      const banner = await screen.findByRole('alert')
+      expect(banner).toHaveTextContent('找不到文件')
+      expect(banner).toHaveTextContent('missing.md')
+      await waitFor(() =>
+        expect(screen.getByTestId('preview-container')).toHaveTextContent('Alpha')
+      )
     })
   })
 })

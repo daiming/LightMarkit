@@ -370,6 +370,33 @@ export function resolveLocalImagePath(src: string | null, currentFile?: string |
 }
 
 /**
+ * 把文档内相对路径的 Markdown 链接解析为绝对路径（以当前文档所在目录为基准）。
+ *
+ * 供预览的「文档间跳转」使用：`./API 参考.md#section` 这类链接解析后交给
+ * 应用内打开流程。仅处理相对路径；绝对路径、网络路径与其它协议不在此处理。
+ *
+ * @returns 解析出的绝对路径；无法解析时返回 null（调用方保持现有行为）
+ */
+export function resolveRelativeDocPath(src: string, currentFile?: string | null): string | null {
+  const cleanSrc = stripQueryAndHash(safeDecodeUrl(src.trim()))
+  if (!cleanSrc || cleanSrc.startsWith('\\\\') || cleanSrc.startsWith('//')) return null
+  // 绝对 Windows 路径不依赖当前文档，直接规范化后返回。
+  // 必须先于协议判断：单字母盘符（D:\…）会被 URL 协议正则误判
+  if (WINDOWS_DRIVE_PATH_PATTERN.test(cleanSrc)) return normalizeJoinedPath(cleanSrc)
+  if (URL_PROTOCOL_PATTERN.test(cleanSrc)) return null
+
+  if (!currentFile) return null
+
+  const baseDirectory = getDirectoryName(currentFile)
+  if (!baseDirectory) return null
+
+  const separator =
+    WINDOWS_DRIVE_PATH_PATTERN.test(currentFile) || currentFile.includes('\\') ? '\\' : '/'
+
+  return normalizeJoinedPath(`${baseDirectory}${separator}${cleanSrc}`)
+}
+
+/**
  * 围栏代码块语法高亮（highlight.js）。
  *
  * 职责与约束：
@@ -811,6 +838,48 @@ md.core.ruler.push('source_line_attrs', (state) => {
     if (token.map && token.type === 'math_block') {
       token.attrSet('data-source-line', String(token.map[0] + 1))
     }
+  }
+})
+
+/**
+ * 把标题文本转换为 GitHub 兼容的锚点 id：
+ * 小写、去掉行内标记与标点、空白转连字符；中文等 Unicode 文字原样保留。
+ */
+export function slugifyHeading(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    // 行内标记残留（粗体/斜体/代码/删除线的符号）不进入锚点
+    .replace(/[*_~`]+/g, '')
+    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+    .replace(/\s+/g, '-')
+}
+
+/** 从行内 token 的 children 里抽取纯文本（标题锚点的依据） */
+function extractInlinePlainText(token: { children?: { type: string; content: string }[] | null }): string {
+  return (token.children ?? [])
+    .map((child) => (child.type === 'text' || child.type === 'code_inline' ? child.content : ''))
+    .join('')
+}
+
+// 标题锚点：为每个标题生成 GitHub 风格的 id，页内锚点（[TOC]、目录链接）据此跳转。
+// seen 表按次渲染新建，保证同一次渲染内的重名标题依次追加 -1、-2。
+md.core.ruler.push('heading_anchor', (state) => {
+  const seen = new Map<string, number>()
+
+  for (let index = 0; index < state.tokens.length; index += 1) {
+    if (state.tokens[index].type !== 'heading_open') continue
+
+    const inline = state.tokens[index + 1]
+    if (inline?.type !== 'inline') continue
+
+    const baseSlug = slugifyHeading(extractInlinePlainText(inline))
+    // 全部被标点吃掉时（如标题只有符号），回退为 heading-N 保证仍有锚点可用
+    const slug = baseSlug || `heading-${index}`
+    const count = seen.get(slug) ?? 0
+    seen.set(slug, count + 1)
+
+    state.tokens[index].attrSet('id', count === 0 ? slug : `${slug}-${count}`)
   }
 })
 

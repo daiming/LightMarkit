@@ -6,6 +6,7 @@ import {
   renderMarkdownToHtml,
   renderMermaidDiagrams,
 } from '../utils/markdownRenderer'
+import { resolveMarkdownDocLink, type ResolvedDocLink } from '../utils/docLink'
 import { copyTextToClipboard } from '../utils/clipboard'
 import { DiagramViewer } from './DiagramViewer'
 import './Preview.css'
@@ -15,6 +16,15 @@ interface PreviewProps {
   currentFile?: string | null
   /** 段落内单个换行的渲染方式；默认显示为换行，设置页可切换为标准 Markdown 行为 */
   softBreak?: 'break' | 'ignore'
+  /**
+   * 待滚动到的标题锚点。非空时预览在渲染完成后滚动到对应标题并回调
+   * onAnchorHandled 置空；用于文档间跳转带锚点、以及后退/前进恢复锚点位置。
+   */
+  pendingAnchor?: string | null
+  /** 点击指向其它 Markdown 文档的相对链接时触发（由应用负责打开与历史记录） */
+  onOpenDocLink?: (link: ResolvedDocLink) => void
+  /** 锚点滚动完成后回调（App 据此清空 pendingAnchor） */
+  onAnchorHandled?: () => void
   className?: string
 }
 
@@ -33,6 +43,9 @@ export function Preview({
   content,
   currentFile = null,
   softBreak = 'break',
+  pendingAnchor = null,
+  onOpenDocLink,
+  onAnchorHandled,
   className = '',
 }: PreviewProps) {
   const previewRef = useRef<HTMLDivElement>(null)
@@ -50,10 +63,15 @@ export function Preview({
   /**
    * 渲染内容里的链接点击处理。
    *
-   * 只放行两类：页内锚点（脚注、目录）交给浏览器在文档内跳转；网页链接按"解析后的协议"
-   * 判断（https:/host、//host 这类不规范写法也算），交给系统默认浏览器打开。其余一律阻止：
-   * 相对链接、file: 与自定义协议若交给 WebView 默认行为，会让整个应用页面被导航——
-   * 相对链接会命中前端资源的回退入口导致应用整页重载，未保存的未命名文档随之丢失。
+   * 分流规则：
+   * - `#锚点`：在文档内跳转。有对应 id 的标题时滚动到标题（并允许后退/前进记录），
+   *   没有时保持浏览器默认行为；
+   * - 指向其它 Markdown 文档的相对链接：交给应用的打开流程（新标签页或切换标签页）；
+   * - 网页链接：按"解析后的协议"判断（https:/host、//host 这类不规范写法也算），
+   *   交给系统默认浏览器打开；
+   * - 其余一律阻止：file: 与自定义协议若交给 WebView 默认行为，会让整个应用页面被
+   *   导航——相对链接会命中前端资源的回退入口导致应用整页重载，未保存的未命名文档
+   *   随之丢失。
    *
    * 监听挂在 document 的捕获阶段：图表查看器通过 Portal 渲染在 document.body 上，
    * Mermaid 的节点链接是只带 xlink:href 的 SVG <a>，只挂在预览根节点上会漏掉它们。
@@ -74,7 +92,26 @@ export function Preview({
       if (!link) return
 
       const href = link.getAttribute('href') ?? link.getAttribute('xlink:href') ?? ''
-      if (href.startsWith('#')) return
+
+      // 指向其它 Markdown 文档的链接：交给应用打开流程（含可选锚点）
+      const docLink = resolveMarkdownDocLink(href, currentFile)
+      if (docLink) {
+        event.preventDefault()
+        event.stopPropagation()
+        onOpenDocLink?.(docLink)
+        return
+      }
+
+      if (href.startsWith('#')) {
+        // 页内锚点：命名文档交给应用滚动并记录导航历史（支持后退/前进）；
+        // 未命名文档保持浏览器默认跳转（没有导航上下文可记录）
+        if (currentFile && onOpenDocLink) {
+          event.preventDefault()
+          event.stopPropagation()
+          onOpenDocLink({ path: currentFile, anchor: decodeURIComponent(href.slice(1)) })
+        }
+        return
+      }
 
       event.preventDefault()
       event.stopPropagation()
@@ -112,7 +149,7 @@ export function Preview({
       document.removeEventListener('click', handleLinkClick, true)
       document.removeEventListener('auxclick', handleLinkAuxClick, true)
     }
-  }, [])
+  }, [currentFile, onOpenDocLink])
 
   useEffect(() => {
     const root = previewContentRef.current
@@ -274,6 +311,25 @@ export function Preview({
       root.removeEventListener('click', handleImageClick)
     }
   }, [renderedHtml, currentFile])
+
+  // 锚点滚动：App 通过 pendingAnchor 下发目标（文档间跳转带锚点、后退/前进、页内锚点）。
+  // 本 effect 声明在 innerHTML 写入之后，同一次提交内保证滚动发生在内容渲染完成以后。
+  useEffect(() => {
+    if (!pendingAnchor) {
+      return
+    }
+
+    const target =
+      document.getElementById(pendingAnchor) ??
+      document.getElementById(decodeURIComponent(pendingAnchor))
+
+    if (target) {
+      target.scrollIntoView({ block: 'start', inline: 'nearest' })
+    }
+
+    // 找不到目标也照常置空，避免无效锚点反复触发滚动
+    onAnchorHandled?.()
+  }, [pendingAnchor, renderedHtml, onAnchorHandled])
 
   return (
     <div

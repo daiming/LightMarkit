@@ -28,6 +28,7 @@ import { scanFolder } from './utils/folderApi'
 import { exportHtml, exportPdf, openExportedFile } from './utils/exportApi'
 import { extractMarkdownOutline, type OutlineItem } from './utils/outline'
 import { renderMarkdownToExportHtml } from './utils/markdownRenderer'
+import type { ResolvedDocLink } from './utils/docLink'
 import {
   collectPreviewAnchors,
   editorScrollTopForLine,
@@ -73,6 +74,21 @@ type UpdateStatus =
   | { state: 'downloading'; version: string; progress: number }
   | { state: 'installing'; version: string }
   | { state: 'error'; message: string }
+
+/** 文档导航历史的一个条目：anchor 为 null 表示"文档顶部" */
+interface DocNavEntry {
+  path: string
+  anchor: string | null
+}
+
+interface DocNavHistory {
+  entries: DocNavEntry[]
+  /** 当前所在条目的下标；-1 表示尚无历史 */
+  index: number
+}
+
+/** 导航历史上限：足够覆盖一次阅读的跳转轨迹，又不至于无限增长 */
+const DOC_NAV_HISTORY_LIMIT = 100
 
 interface EditorTab {
   id: string
@@ -752,6 +768,8 @@ function App() {
   const openFileShortcut = getShortcutLabel(isMacOS, 'O')
   const openFolderShortcut = getShortcutLabel(isMacOS, 'O', true)
   const undoShortcut = getShortcutLabel(isMacOS, 'Z')
+  const navBackShortcut = isMacOS ? '⌘[' : 'Alt+←'
+  const navForwardShortcut = isMacOS ? '⌘]' : 'Alt+→'
   const [content, setContent] = useState('')
   const [viewMode, setViewMode] = useState<ViewMode>('edit')
   const [currentFile, setCurrentFilePath] = useState<string | null>(null)
@@ -836,6 +854,22 @@ function App() {
   /** 保存失败后的自动重试定时器与已重试次数（每轮编辑最多自动重试一次） */
   const saveRetryTimerRef = useRef<number | null>(null)
   const saveRetryCountRef = useRef(0)
+  /**
+   * 文档导航历史：后退/前进沿「文档间跳转 + 页内锚点跳转」的轨迹往返。
+   * index 指向当前所在的条目；发起新的跳转时截断其后的前进分支。
+   */
+  const [docNavHistory, setDocNavHistory] = useState<DocNavHistory>({
+    entries: [],
+    index: -1,
+  })
+  const docNavHistoryRef = useRef(docNavHistory)
+  useEffect(() => {
+    docNavHistoryRef.current = docNavHistory
+  }, [docNavHistory])
+  /** 后退/前进进行中的标记：导航自身的加载不再次入栈 */
+  const isNavigatingDocRef = useRef(false)
+  /** 待滚动到的标题锚点：由 Preview 在渲染完成后消费并回调置空 */
+  const [pendingAnchor, setPendingAnchor] = useState<string | null>(null)
   /** 每个标签页最近一次磁盘同步请求的序号，用于丢弃被更新请求超越的过期读取结果 */
   const syncRequestRef = useRef<Map<string, number>>(new Map())
   /** 最近一次保存失败的说明与出错的标签页；保存成功或用户处理后清空 */
@@ -1597,6 +1631,99 @@ function App() {
     [loadFile]
   )
 
+  /**
+   * 打开预览里的文档间链接（相对 .md 链接与页内锚点），并记录导航历史。
+   *
+   * 入栈策略：目标追加到「截断前进分支之后的轨迹」末尾；若轨迹末端不是当前文档
+   * （例如刚从后退位置发起新跳转），先把当前位置补进轨迹，保证后退能回到出发点。
+   * 同一文档内的锚点跳转同样入栈，后退/前进因此可以在锚点之间往返。
+   */
+  const handleOpenDocLink = useCallback(
+    async (link: ResolvedDocLink) => {
+      const currentPath = currentFileRef.current
+      const historyBefore = docNavHistoryRef.current
+
+      setDocNavHistory((history) => {
+        const entries = history.entries.slice(0, history.index + 1)
+        const last = entries[entries.length - 1]
+        const currentEntry: DocNavEntry | null = currentPath
+          ? { path: currentPath, anchor: null }
+          : null
+
+        if (currentEntry && (!last || last.path !== currentEntry.path || last.anchor !== null)) {
+          entries.push(currentEntry)
+        }
+        entries.push({ path: link.path, anchor: link.anchor })
+
+        const trimmed =
+          entries.length > DOC_NAV_HISTORY_LIMIT
+            ? entries.slice(entries.length - DOC_NAV_HISTORY_LIMIT)
+            : entries
+
+        return { entries: trimmed, index: trimmed.length - 1 }
+      })
+
+      try {
+        await loadFile(link.path)
+        // 锚点为 null 时无需滚动（loadFile 已切到目标文档顶部语义由滚动位置继承）
+        setPendingAnchor(link.anchor)
+      } catch {
+        // 目标不存在（或读取失败）：留在当前文档，并把刚才入栈的目标撤掉
+        setFileError(`找不到文件「${getPathBaseName(link.path)}」，请确认它是否被移动或删除`)
+        setDocNavHistory(historyBefore)
+      }
+    },
+    [loadFile]
+  )
+
+  /**
+   * 后退 / 前进：沿导航历史移动一格。
+   * 目标与当前是同一文档时只滚动锚点（无锚点回到顶部）；否则载入目标文档。
+   * 载入失败时提示并回退历史指针，用户停留在原处。
+   */
+  const navigateDocHistory = useCallback(
+    (direction: 'back' | 'forward') => {
+      const history = docNavHistoryRef.current
+      const nextIndex = direction === 'back' ? history.index - 1 : history.index + 1
+      const entry = history.entries[nextIndex]
+      if (!entry) return
+
+      setDocNavHistory((current) => ({ ...current, index: nextIndex }))
+      isNavigatingDocRef.current = true
+
+      const finishNavigation = () => {
+        isNavigatingDocRef.current = false
+      }
+
+      if (entry.path === currentFileRef.current) {
+        setPendingAnchor(entry.anchor)
+        if (!entry.anchor) {
+          const previewScroller = document.querySelector('.preview-container')
+          if (previewScroller instanceof HTMLElement) {
+            previewScroller.scrollTop = 0
+          }
+        }
+        finishNavigation()
+        return
+      }
+
+      void loadFile(entry.path)
+        .then(() => {
+          setPendingAnchor(entry.anchor)
+          finishNavigation()
+        })
+        .catch(() => {
+          setFileError(`找不到文件「${getPathBaseName(entry.path)}」，请确认它是否被移动或删除`)
+          setDocNavHistory((current) => ({ ...current, index: history.index }))
+          finishNavigation()
+        })
+    },
+    [loadFile]
+  )
+
+  const handleNavDocBack = useCallback(() => navigateDocHistory('back'), [navigateDocHistory])
+  const handleNavDocForward = useCallback(() => navigateDocHistory('forward'), [navigateDocHistory])
+
   const handleNewTab = useCallback(() => {
     // 新建空白 Tab 同样是一次用户导航：作废在途加载，避免其恢复后抢占新 Tab
     fileLoadRequestRef.current += 1
@@ -1771,6 +1898,28 @@ function App() {
 
       // 保存失败提示条指向的标签页被关闭后，"重试 / 另存为"都已无从执行，同步收起提示
       setSaveError((error) => (error && error.tabId === tabId ? null : error))
+
+      // 导航历史中指向被关闭文档的条目一并失效，避免后退/前进跳到已关闭的文档
+      if (closingPath) {
+        setDocNavHistory((history) => {
+          const keptEntries: DocNavEntry[] = []
+          let keptBeforeIndex = 0
+          history.entries.forEach((entry, entryIndex) => {
+            if (entry.path === closingPath) return
+            keptEntries.push(entry)
+            if (entryIndex < history.index) keptBeforeIndex += 1
+          })
+
+          if (keptEntries.length === history.entries.length) {
+            return history
+          }
+
+          return {
+            entries: keptEntries,
+            index: keptEntries.length === 0 ? -1 : Math.min(keptBeforeIndex, keptEntries.length - 1),
+          }
+        })
+      }
 
       if (tabId !== activeTabIdRef.current) return
 
@@ -2372,6 +2521,22 @@ function App() {
         return
       }
 
+      // 后退 / 前进：Windows/Linux 为 Alt+←/→，macOS 为 ⌘[ / ⌘]
+      if (
+        isMacOS
+          ? hasPrimaryModifier && (e.key === '[' || e.key === ']')
+          : e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+      ) {
+        e.preventDefault()
+        e.stopPropagation()
+        if (isMacOS ? e.key === '[' : e.key === 'ArrowLeft') {
+          handleNavDocBack()
+        } else {
+          handleNavDocForward()
+        }
+        return
+      }
+
       // 模式切换快捷键（Ctrl+E / ⌘E）
       if (hasPrimaryModifier && e.key.toLowerCase() === 'e') {
         e.preventDefault()
@@ -2413,6 +2578,8 @@ function App() {
     return () => window.removeEventListener('keydown', handleKeyDown, true)
   }, [
     adjustContentFontSize,
+    handleNavDocBack,
+    handleNavDocForward,
     handleOpenFile,
     handleOpenFolder,
     handleSaveFile,
@@ -3007,6 +3174,27 @@ function App() {
           <button
             type="button"
             className="undo-button"
+            onClick={handleNavDocBack}
+            disabled={docNavHistory.index <= 0}
+            title={`后退 (${navBackShortcut})`}
+            aria-label="后退"
+          >
+            ←
+          </button>
+          <button
+            type="button"
+            className="undo-button"
+            onClick={handleNavDocForward}
+            disabled={docNavHistory.index >= docNavHistory.entries.length - 1}
+            title={`前进 (${navForwardShortcut})`}
+            aria-label="前进"
+          >
+            →
+          </button>
+
+          <button
+            type="button"
+            className="undo-button"
             onClick={handleUndo}
             disabled={isUndoDisabled}
             title={`撤销上一步 (${undoShortcut})`}
@@ -3380,6 +3568,9 @@ function App() {
                               content={content}
                               currentFile={currentFile}
                               softBreak={typographyPreferences.paragraphBreak}
+                              pendingAnchor={pendingAnchor}
+                              onOpenDocLink={(link) => void handleOpenDocLink(link)}
+                              onAnchorHandled={() => setPendingAnchor(null)}
                               className={isEditorFullWidth ? 'full-width-preview' : ''}
                             />
                           </div>
